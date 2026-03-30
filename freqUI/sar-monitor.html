@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SAR 机器人监控</title>
+  <script src="https://unpkg.com/lightweight-charts@3.8.0/dist/lightweight-charts.standalone.production.js"></script>
+  <style>
+    :root {
+      --bg: #0f1220;
+      --card: #181c30;
+      --text: #e8ecff;
+      --muted: #a9b2d0;
+      --ok: #2ecc71;
+      --warn: #f1c40f;
+      --bad: #ff6b6b;
+      --line: #29304d;
+      --sar: #f1c40f;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    h1 { margin: 0 0 16px; font-size: 22px; }
+    h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; color: var(--muted); }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; align-items: center; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 14px;
+      min-width: 200px;
+    }
+    .k { color: var(--muted); font-size: 12px; }
+    .v { font-size: 22px; font-weight: 700; }
+    .ok { color: var(--ok); }
+    .bad { color: var(--bad); }
+    .warn { color: var(--warn); }
+    input, button, select {
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: #10152b;
+      color: var(--text);
+      padding: 10px;
+      font-size: 14px;
+    }
+    button { cursor: pointer; }
+    #chartWrap {
+      width: 100%;
+      height: min(56vh, 520px);
+      min-height: 360px;
+      position: relative;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 8px;
+      font-size: 13px;
+    }
+    th, td {
+      border-bottom: 1px solid var(--line);
+      padding: 8px 6px;
+      text-align: left;
+    }
+    .status { font-size: 13px; color: var(--muted); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .legend {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 8px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <h1>SAR 机器人监控面板</h1>
+
+  <div class="card" style="margin-bottom: 14px;">
+    <div class="row">
+      <input id="baseUrl" value="http://127.0.0.1:8080/api/v1" style="min-width: 260px;" />
+      <input id="username" value="freqtrader" placeholder="用户名" />
+      <input id="password" type="password" value="SuperSecurePassword" placeholder="密码" />
+      <button id="loginBtn">登录并开始监控</button>
+    </div>
+    <div class="row">
+      <label class="k">交易对</label>
+      <input id="pairInput" class="mono" value="XAU/USDT:USDT" style="min-width: 200px;" title="与 config 白名单一致" />
+      <label class="k">周期</label>
+      <input id="tfInput" class="mono" value="5m" style="width: 64px;" />
+      <label class="k">K 线根数</label>
+      <input id="limitInput" type="number" value="240" min="50" max="1500" style="width: 88px;" />
+    </div>
+    <div class="status" id="statusText">未登录</div>
+  </div>
+
+  <div class="row">
+    <div class="card"><div class="k">机器人状态</div><div class="v" id="botState">-</div></div>
+    <div class="card"><div class="k">开放订单数</div><div class="v" id="openTradeCount">-</div></div>
+    <div class="card"><div class="k">今日收益(USDT)</div><div class="v" id="profitDay">-</div></div>
+    <div class="card"><div class="k">总收益(USDT)</div><div class="v" id="profitTotal">-</div></div>
+  </div>
+
+  <div class="card" style="margin-bottom: 14px;">
+    <h2>黄金 K 线 + SAR（数据来自 /pair_candles，与机器人策略一致）</h2>
+    <div id="chartWrap"></div>
+    <div class="legend">
+      黄色折线为 <strong style="color: var(--sar)">SAR</strong>；
+      箭头为策略信号（开多/开空/平多/平空）；
+      横向虚线为<strong>模拟挂单参考价</strong>：开仓价、止损、未成交限价单（来自当前持仓的 <code>orders</code>）。
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom: 14px;">
+    <div class="k">当前持仓（/status）</div>
+    <table>
+      <thead>
+        <tr><th>ID</th><th>交易对</th><th>方向</th><th>开仓价</th><th>现价</th><th>浮盈%</th></tr>
+      </thead>
+      <tbody id="openTradesBody"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <div class="k">最近成交（/trades?limit=10）</div>
+    <table>
+      <thead>
+        <tr><th>ID</th><th>交易对</th><th>方向</th><th>开仓时间</th><th>利润%</th></tr>
+      </thead>
+      <tbody id="recentTradesBody"></tbody>
+    </table>
+  </div>
+
+  <script>
+    let accessToken = "";
+    let timer = null;
+    let chart = null;
+    let candleSeries = null;
+    let sarSeries = null;
+    const priceLineHandles = [];
+
+    const el = (id) => document.getElementById(id);
+
+    async function apiGet(baseUrl, path) {
+      const resp = await fetch(baseUrl + path, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      });
+      if (!resp.ok) {
+        const t = await resp.text();
+        throw new Error(`${path} -> ${resp.status} ${t.slice(0, 120)}`);
+      }
+      return await resp.json();
+    }
+
+    function updateStatus(text, cls = "") {
+      const s = el("statusText");
+      s.className = `status ${cls}`;
+      s.textContent = text;
+    }
+
+    function fmtNum(v, digits = 2) {
+      const n = Number(v);
+      return Number.isFinite(n) ? n.toFixed(digits) : "-";
+    }
+
+    function colIndex(columns, name) {
+      const i = columns.indexOf(name);
+      return i >= 0 ? i : -1;
+    }
+
+    function rowTimeSec(row, columns) {
+      const iDate = colIndex(columns, "date");
+      const iTs = colIndex(columns, "__date_ts");
+      if (iTs >= 0 && row[iTs] != null) {
+        const v = Number(row[iTs]);
+        if (v > 1e12) return Math.floor(v / 1000);
+        if (v > 1e9) return Math.floor(v);
+        return Math.floor(v);
+      }
+      if (iDate >= 0 && row[iDate] != null) {
+        const d = row[iDate];
+        if (typeof d === "number") {
+          const v = d;
+          if (v > 1e15) return Math.floor(v / 1e9);
+          if (v > 1e12) return Math.floor(v / 1000);
+          return Math.floor(v / 1000);
+        }
+        const ms = Date.parse(String(d));
+        if (!Number.isNaN(ms)) return Math.floor(ms / 1000);
+      }
+      return null;
+    }
+
+    function ensureChart() {
+      if (typeof LightweightCharts === "undefined") {
+        throw new Error("图表库未加载（需能访问 unpkg CDN）");
+      }
+      if (chart) return;
+      const wrap = el("chartWrap");
+      wrap.innerHTML = "";
+      chart = LightweightCharts.createChart(wrap, {
+        layout: {
+          background: { color: "#0f1220" },
+          textColor: "#c9d1e8",
+        },
+        grid: {
+          vertLines: { color: "#29304d" },
+          horzLines: { color: "#29304d" },
+        },
+        crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+        timeScale: { timeVisible: true, secondsVisible: false, borderColor: "#29304d" },
+        rightPriceScale: { borderColor: "#29304d" },
+      });
+      candleSeries = chart.addCandlestickSeries({
+        upColor: "#26a69a",
+        downColor: "#ef5350",
+        borderVisible: false,
+        wickUpColor: "#26a69a",
+        wickDownColor: "#ef5350",
+      });
+      sarSeries = chart.addLineSeries({
+        color: "#f1c40f",
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: true,
+        title: "SAR",
+      });
+      new ResizeObserver(() => {
+        if (!chart) return;
+        chart.applyOptions({ width: wrap.clientWidth, height: wrap.clientHeight });
+      }).observe(wrap);
+      chart.applyOptions({ width: wrap.clientWidth, height: wrap.clientHeight });
+    }
+
+    function clearPriceLines() {
+      while (priceLineHandles.length) {
+        const pl = priceLineHandles.pop();
+        try { pl.remove(); } catch (e) { /* ignore */ }
+      }
+    }
+
+    function addPriceLine(price, title, color, dashed) {
+      if (!candleSeries || price == null || !Number.isFinite(Number(price))) return;
+      const line = candleSeries.createPriceLine({
+        price: Number(price),
+        color: color || "#2962FF",
+        lineWidth: 1,
+        lineStyle: dashed ? LightweightCharts.LineStyle.Dashed : LightweightCharts.LineStyle.Solid,
+        axisLabelVisible: true,
+        title: title,
+      });
+      priceLineHandles.push(line);
+    }
+
+    function updateChartFromCandles(payload) {
+      ensureChart();
+      const columns = payload.columns || [];
+      const rows = payload.data || [];
+      const idx = {
+        open: colIndex(columns, "open"),
+        high: colIndex(columns, "high"),
+        low: colIndex(columns, "low"),
+        close: colIndex(columns, "close"),
+        sar: colIndex(columns, "sar"),
+        el: colIndex(columns, "enter_long"),
+        es: colIndex(columns, "enter_short"),
+        xl: colIndex(columns, "exit_long"),
+        xs: colIndex(columns, "exit_short"),
+      };
+
+      const candles = [];
+      const sarPoints = [];
+      const markers = [];
+
+      for (const row of rows) {
+        const t = rowTimeSec(row, columns);
+        if (t == null) continue;
+        if (idx.open >= 0 && idx.high >= 0 && idx.low >= 0 && idx.close >= 0) {
+          candles.push({
+            time: t,
+            open: Number(row[idx.open]),
+            high: Number(row[idx.high]),
+            low: Number(row[idx.low]),
+            close: Number(row[idx.close]),
+          });
+        }
+        if (idx.sar >= 0 && row[idx.sar] != null && Number.isFinite(Number(row[idx.sar]))) {
+          sarPoints.push({ time: t, value: Number(row[idx.sar]) });
+        }
+
+        const v = (ci) => (ci >= 0 ? row[ci] : null);
+        const isOne = (x) => x === 1 || x === true || x === 1.0;
+        if (isOne(v(idx.el))) {
+          markers.push({ time: t, position: "belowBar", color: "#26a69a", shape: "arrowUp", text: "开多" });
+        }
+        if (isOne(v(idx.es))) {
+          markers.push({ time: t, position: "aboveBar", color: "#ef5350", shape: "arrowDown", text: "开空" });
+        }
+        if (isOne(v(idx.xl))) {
+          markers.push({ time: t, position: "aboveBar", color: "#7cb7ff", shape: "circle", text: "平多" });
+        }
+        if (isOne(v(idx.xs))) {
+          markers.push({ time: t, position: "belowBar", color: "#ffb74d", shape: "circle", text: "平空" });
+        }
+      }
+
+      candleSeries.setData(candles);
+      sarSeries.setData(sarPoints);
+      candleSeries.setMarkers(markers);
+      chart.timeScale().fitContent();
+    }
+
+    function drawSimulatedOrders(openTrades, pairFilter) {
+      clearPriceLines();
+      for (const t of openTrades) {
+        if (pairFilter && t.pair !== pairFilter) continue;
+        addPriceLine(t.open_rate, t.is_short ? "开仓(空)" : "开仓(多)", "#7aa2ff", false);
+        if (t.stop_loss_abs != null) {
+          addPriceLine(t.stop_loss_abs, "止损", "#ff6b6b", true);
+        }
+        const orders = t.orders || [];
+        for (const o of orders) {
+          if (!o.is_open) continue;
+          const side = (o.ft_order_side || "").toLowerCase();
+          const ot = (o.order_type || "").toLowerCase();
+          const label =
+            side === "buy"
+              ? `限价买${ot ? "(" + ot + ")" : ""}`
+              : side === "sell"
+                ? `限价卖${ot ? "(" + ot + ")" : ""}`
+                : `挂单 ${o.order_type || ""}`;
+          addPriceLine(o.safe_price, label, side === "buy" ? "#2ecc71" : "#ffa94d", true);
+        }
+      }
+    }
+
+    async function refreshPanel() {
+      const baseUrl = el("baseUrl").value.trim().replace(/\/$/, "");
+      const pair = el("pairInput").value.trim();
+      const tf = el("tfInput").value.trim() || "5m";
+      const limit = Math.min(1500, Math.max(30, Number(el("limitInput").value) || 240));
+
+      const pairQ = encodeURIComponent(pair);
+      const candlesPath = `/pair_candles?pair=${pairQ}&timeframe=${encodeURIComponent(tf)}&limit=${limit}`;
+
+      const [showConfig, count, profit, openTrades, tradesResp, candles] = await Promise.all([
+        apiGet(baseUrl, "/show_config"),
+        apiGet(baseUrl, "/count"),
+        apiGet(baseUrl, "/profit"),
+        apiGet(baseUrl, "/status"),
+        apiGet(baseUrl, "/trades?limit=10"),
+        apiGet(baseUrl, candlesPath).catch((e) => ({ error: String(e) })),
+      ]);
+
+      if (showConfig.timeframe && !el("tfInput").dataset.touched) {
+        el("tfInput").value = showConfig.timeframe;
+      }
+
+      el("botState").textContent = showConfig.state || "-";
+      el("openTradeCount").textContent = count.current ?? 0;
+      el("profitDay").textContent = fmtNum(profit.profit_closed_coin ?? 0);
+      el("profitTotal").textContent = fmtNum(profit.total_profit_abs ?? 0);
+
+      const dayVal = Number(profit.profit_closed_coin ?? 0);
+      const totalVal = Number(profit.total_profit_abs ?? 0);
+      el("profitDay").className = "v " + (dayVal >= 0 ? "ok" : "bad");
+      el("profitTotal").className = "v " + (totalVal >= 0 ? "ok" : "bad");
+
+      const openBody = el("openTradesBody");
+      openBody.innerHTML = "";
+      for (const t of openTrades) {
+        const tr = document.createElement("tr");
+        const pnl = Number(t.profit_pct ?? 0) * 100;
+        tr.innerHTML = `
+          <td>${t.trade_id ?? "-"}</td>
+          <td class="mono">${t.pair ?? "-"}</td>
+          <td>${t.is_short ? "SHORT" : "LONG"}</td>
+          <td>${fmtNum(t.open_rate, 4)}</td>
+          <td>${fmtNum(t.current_rate, 4)}</td>
+          <td class="${pnl >= 0 ? "ok" : "bad"}">${fmtNum(pnl, 2)}%</td>
+        `;
+        openBody.appendChild(tr);
+      }
+      if (openTrades.length === 0) {
+        openBody.innerHTML = "<tr><td colspan='6' class='status'>暂无持仓</td></tr>";
+      }
+
+      const recentBody = el("recentTradesBody");
+      recentBody.innerHTML = "";
+      const rows = tradesResp.trades || [];
+      for (const t of rows) {
+        const pnl = Number(t.close_profit_pct ?? 0) * 100;
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${t.trade_id ?? "-"}</td>
+          <td class="mono">${t.pair ?? "-"}</td>
+          <td>${t.is_short ? "SHORT" : "LONG"}</td>
+          <td>${(t.open_date || "").replace("T", " ").slice(0, 19)}</td>
+          <td class="${pnl >= 0 ? "ok" : "bad"}">${fmtNum(pnl, 2)}%</td>
+        `;
+        recentBody.appendChild(tr);
+      }
+      if (rows.length === 0) {
+        recentBody.innerHTML = "<tr><td colspan='5' class='status'>暂无成交记录</td></tr>";
+      }
+
+      if (candles && !candles.error && Array.isArray(candles.data) && candles.data.length) {
+        try {
+          updateChartFromCandles(candles);
+          drawSimulatedOrders(openTrades, pair);
+        } catch (e) {
+          updateStatus(`K 线解析失败: ${e.message}`, "bad");
+          return;
+        }
+      } else if (candles && candles.error) {
+        updateStatus(`K 线加载失败（请先启动机器人并确保策略已分析该交易对） ${candles.error}`, "warn");
+      }
+
+      updateStatus("监控中（每 5 秒刷新 · 含 K 线/SAR）", "ok");
+    }
+
+    async function loginAndStart() {
+      const baseUrl = el("baseUrl").value.trim().replace(/\/$/, "");
+      const username = el("username").value;
+      const password = el("password").value;
+      updateStatus("登录中...", "warn");
+
+      const credentials = btoa(`${username}:${password}`);
+      const resp = await fetch(baseUrl + "/token/login", {
+        method: "POST",
+        headers: { Authorization: `Basic ${credentials}` }
+      });
+      if (!resp.ok) {
+        throw new Error(`登录失败: ${resp.status}`);
+      }
+      const data = await resp.json();
+      accessToken = data.access_token;
+
+      if (timer) clearInterval(timer);
+      await refreshPanel();
+      timer = setInterval(() => refreshPanel().catch((e) => updateStatus(`刷新失败: ${e.message}`, "bad")), 5000);
+    }
+
+    el("loginBtn").addEventListener("click", () => {
+      loginAndStart().catch((e) => updateStatus(e.message, "bad"));
+    });
+
+    el("tfInput").addEventListener("input", () => {
+      el("tfInput").dataset.touched = "1";
+    });
+  </script>
+</body>
+</html>

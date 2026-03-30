@@ -1,0 +1,6 @@
+# VN-Freq：本地 Freqtrade 2026.2（Python >= 3.11）
+# 安装后可用 `freqtrade` 命令；依赖以 pyproject.toml 为准。
+-e ./freqtrade-2026.2
+# Starlette 1.x 移除 FastAPI.add_event_handler，与当前 Freqtrade ApiServer 的启动钩子不兼容
+starlette>=0.40,<1
+fastapi>=0.115,<0.135
