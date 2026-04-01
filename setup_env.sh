@@ -6,6 +6,11 @@
 #   VN_FREQ_PYTHON      默认 3.11
 #   VN_FREQ_SKIP_UI     若设为 1 则跳过复制 FreqUI
 
+# 允许用户误用 `sh setup_env.sh` 时自动切换到 bash
+if [ -z "${BASH_VERSION:-}" ]; then
+  exec bash "$0" "$@"
+fi
+
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

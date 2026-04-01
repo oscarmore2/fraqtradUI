@@ -15,6 +15,11 @@
 #   VN_FREQ_SKIP_APT    设为 1 跳过 apt 安装
 #   VN_FREQ_SKIP_UI     设为 1 跳过 freqUI 同步
 
+# 允许用户误用 `sh setup_debian.sh` 时自动切换到 bash
+if [ -z "${BASH_VERSION:-}" ]; then
+  exec bash "$0" "$@"
+fi
+
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

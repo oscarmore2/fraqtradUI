@@ -8,6 +8,11 @@
 #   VN_FREQ_CONDA_ENV  默认 vn_freq
 #   VN_FREQ_CONFIG     默认 user_data/config.json
 
+# 允许用户误用 `sh start_bot_debian.sh` 时自动切换到 bash
+if [ -z "${BASH_VERSION:-}" ]; then
+  exec bash "$0" "$@"
+fi
+
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
