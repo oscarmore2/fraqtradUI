@@ -32,6 +32,7 @@
 | 系统 | 脚本 | 作用 |
 |------|------|------|
 | macOS / Linux | [`setup_env.sh`](setup_env.sh) | 创建 Conda 环境 `vn_freq`（Python 3.11）、`pip install -r requirements.txt`、执行 `freqtrade create-userdir`、将 `freqUI/` 同步到 `freqtrade-2026.2/.../ui/installed/` |
+| Debian / Ubuntu | [`setup_debian.sh`](setup_debian.sh) | 先通过 `apt` 安装系统依赖；若无 Conda 自动安装 Miniconda；然后创建环境、安装依赖、初始化 `user_data`、同步 FreqUI |
 | Windows | [`setup_env.cmd`](setup_env.cmd) | 同上（使用 `robocopy` 同步 FreqUI） |
 
 ```bash
@@ -43,6 +44,12 @@ chmod +x setup_env.sh start_bot.sh   # 首次克隆后
 ```bat
 REM Windows（在仓库根目录）
 setup_env.cmd
+```
+
+```bash
+# Debian / Ubuntu（在仓库根目录）
+chmod +x setup_debian.sh start_bot_debian.sh
+./setup_debian.sh
 ```
 
 可选环境变量（两脚本一致）：
@@ -167,7 +174,9 @@ chmod +x start_bot.sh    # 仅首次
 | `user_data/` | 策略、`config.json`、K 线数据（`data/binance/`）等 |
 | `requirements.txt` | 通过 `-e` 安装本地 Freqtrade |
 | `setup_env.sh` / `setup_env.cmd` | 一键创建 Conda 环境、安装依赖、初始化 `user_data`、同步 FreqUI |
+| `setup_debian.sh` | Debian/Ubuntu 一键安装（含 apt + Miniconda 自动安装） |
 | `start_bot.sh` / `start_bot.cmd` | 一键启动 `freqtrade trade`（默认读取 `user_data/config.json`） |
+| `start_bot_debian.sh` | Debian/Ubuntu 一键启动（无需手动 activate） |
 | `scripts/load_conda.sh` | 供脚本 `source`：在未把 `conda` 加入 PATH 时尝试加载常见 `conda.sh` |
 
 ---
