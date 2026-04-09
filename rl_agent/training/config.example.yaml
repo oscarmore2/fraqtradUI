@@ -1,0 +1,45 @@
+# 复制为 config.yaml 后修改路径；在仓库根目录执行:
+#   PYTHONPATH=. python -m rl_agent.training.train_ppo --config rl_agent/training/config.yaml
+
+data:
+  datadir: user_data/data
+  exchange: binance
+  pairs:
+    - XAU/USDT:USDT
+  timeframe: 5m
+  # 无本地 feather 时可 true（仅冒烟，不用于严肃训练）
+  use_synthetic: false
+  synthetic_bars: 800
+
+env:
+  window: 64
+  initial_equity: 10000.0
+  stake_fraction: 0.1
+  leverage_min: 1.0
+  leverage_max: 10.0
+  leverage_bins: 5
+  maker_fee_bps: 2.0
+  taker_fee_bps: 5.0
+  episode_mode: single
+  reward_decay_rho: 1.0
+  reward_type: equity_delta
+  reward_clip: null
+  max_episode_steps: null
+  include_indicators: true
+  random_start: true
+  # Level B：限价挂单（上一根 close ± 档位×ATR；后续 K 线 high/low 触及则 maker 成交；TTL 过期撤单）
+  execution_model: level_a
+  limit_offset_bins: 5
+  order_ttl_bars: 3
+
+training:
+  algorithm: PPO
+  total_timesteps: 50000
+  learning_rate: 0.0003
+  n_steps: 2048
+  batch_size: 64
+  seed: 42
+  checkpoint_dir: rl_agent/training/checkpoints
+  save_freq: 10000
+  vec_normalize: false
+  resume_path: null

@@ -1,0 +1,7 @@
+inference_model_paths:
+- rl_agent/training/checkpoints/model.zip
+train_config_paths:
+- /Users/oscar/Develop/VN-Freq/rl_agent/training/config.example.yaml
+train_checkpoint_dirs:
+- rl_agent/training/checkpoints
+- rl_agent/training/checkpoints/model.zip

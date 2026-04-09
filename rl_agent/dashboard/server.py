@@ -1,0 +1,813 @@
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+import yaml
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+logger = logging.getLogger(__name__)
+
+
+def _coerce_bool(v: object) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    return bool(v)
+
+
+def _import_rl_dashboard_helpers(strategies_dir: Path):
+    """从 user_data/strategies 加载 rl_dashboard（与 RlSarStrategy 共用逻辑）。"""
+    if not strategies_dir.is_dir():
+        raise RuntimeError(f"策略目录不存在: {strategies_dir}")
+    p = str(strategies_dir.resolve())
+    if p not in sys.path:
+        sys.path.insert(0, p)
+    import rl_dashboard as rd
+
+    return rd
+
+
+def build_app(user_data_dir: Path) -> FastAPI:
+    strategies_dir = user_data_dir / "strategies"
+    rd = _import_rl_dashboard_helpers(strategies_dir)
+
+    cfg = {"user_data_dir": user_data_dir.resolve()}
+    rd.ensure_default_control(cfg)
+
+    static_dir = Path(__file__).resolve().parent / "static"
+    if not static_dir.is_dir():
+        raise RuntimeError(f"静态目录缺失: {static_dir}")
+
+    app = FastAPI(title="VN-Freq RL Console", version="1.0")
+    project_root = user_data_dir.resolve().parent
+    train_python = str(os.environ.get("VN_FREQ_RL_TRAIN_PYTHON") or "python3").strip() or "python3"
+    train_state: dict[str, object] = {
+        "proc": None,
+        "started_at": None,
+        "config_path": "",
+        "train_mode": "",
+        "checkpoint_dir": "",
+    }
+    train_log_path = user_data_dir / "rl_dashboard" / "train.log"
+    path_history_path = user_data_dir / "rl_dashboard" / "path_history.json"
+
+    def _utc_now_iso() -> str:
+        return datetime.now(UTC).replace(microsecond=0).isoformat()
+
+    def _resolve_train_config(path_raw: str | None) -> Path:
+        s = str(path_raw or "").strip()
+        if not s:
+            p = project_root / "rl_agent" / "training" / "config.example.yaml"
+            return p
+        p = Path(s).expanduser()
+        if p.is_absolute():
+            return p
+        return (project_root / p).resolve()
+
+    def _read_path_history() -> dict[str, list[str]]:
+        if not path_history_path.exists():
+            return {
+                "inference_model_paths": [],
+                "train_config_paths": [],
+                "train_checkpoint_dirs": [],
+            }
+        try:
+            raw = yaml.safe_load(path_history_path.read_text(encoding="utf-8")) or {}
+        except Exception:
+            raw = {}
+        out = {
+            "inference_model_paths": [],
+            "train_config_paths": [],
+            "train_checkpoint_dirs": [],
+        }
+        for k in out.keys():
+            v = raw.get(k) if isinstance(raw, dict) else []
+            if isinstance(v, list):
+                out[k] = [str(x) for x in v if str(x).strip()][:10]
+        return out
+
+    def _write_path_history(h: dict[str, list[str]]) -> None:
+        path_history_path.parent.mkdir(parents=True, exist_ok=True)
+        path_history_path.write_text(
+            yaml.safe_dump(h, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+
+    def _push_history(key: str, value_raw: str | None) -> None:
+        v = str(value_raw or "").strip()
+        if not v:
+            return
+        h = _read_path_history()
+        arr = [x for x in h.get(key, []) if x != v]
+        arr.insert(0, v)
+        h[key] = arr[:10]
+        _write_path_history(h)
+
+    def _build_train_config_from_control(
+        base_cfg_path: Path | None,
+        control_snapshot: dict | None,
+        checkpoint_dir_raw: str | None,
+        train_mode: str,
+        resume_checkpoint_raw: str | None,
+    ) -> tuple[Path, list[str]]:
+        """用页面当前控制参数覆写训练 YAML，落盘为临时配置。"""
+        notes: list[str] = []
+        raw: dict
+        if base_cfg_path is not None and base_cfg_path.is_file():
+            loaded = yaml.safe_load(base_cfg_path.read_text(encoding="utf-8")) or {}
+            raw = loaded if isinstance(loaded, dict) else {}
+        else:
+            raw = {
+                "data": {
+                    "datadir": "user_data/data",
+                    "exchange": "binance",
+                    "pairs": [],
+                    "timeframe": "5m",
+                    "use_synthetic": False,
+                    "synthetic_bars": 800,
+                },
+                "env": {
+                    "window": 64,
+                    "initial_equity": 10000.0,
+                    "stake_fraction": 0.1,
+                    "leverage_min": 1.0,
+                    "leverage_max": 10.0,
+                    "leverage_bins": 5,
+                    "maker_fee_bps": 2.0,
+                    "taker_fee_bps": 5.0,
+                    "episode_mode": "single",
+                    "reward_decay_rho": 1.0,
+                    "reward_type": "equity_delta",
+                    "reward_clip": None,
+                    "max_episode_steps": None,
+                    "include_indicators": True,
+                    "random_start": True,
+                    "execution_model": "level_a",
+                    "limit_offset_bins": 5,
+                    "order_ttl_bars": 3,
+                },
+                "training": {
+                    "algorithm": "PPO",
+                    "total_timesteps": 50000,
+                    "learning_rate": 0.0003,
+                    "n_steps": 2048,
+                    "batch_size": 64,
+                    "seed": 42,
+                    "checkpoint_dir": "rl_agent/training/checkpoints",
+                    "save_freq": 10000,
+                    "vec_normalize": False,
+                    "resume_path": None,
+                },
+            }
+            notes.append("base_config 缺失，已使用内置默认模板")
+        data = raw.setdefault("data", {})
+        env_cfg = raw.setdefault("env", {})
+        if not isinstance(data, dict):
+            data = {}
+            raw["data"] = data
+        if not isinstance(env_cfg, dict):
+            env_cfg = {}
+            raw["env"] = env_cfg
+
+        c = control_snapshot or {}
+        pairs = c.get("selected_pairs") or []
+        if not isinstance(pairs, list):
+            pairs = []
+        pairs = [str(x).strip() for x in pairs if str(x).strip()]
+        ps = c.get("pair_settings") or {}
+        tf_by_pair: dict[str, str] = {}
+        if isinstance(ps, dict):
+            for p in pairs:
+                row = ps.get(p)
+                if isinstance(row, dict):
+                    tfp = str(row.get("candle_timeframe") or "").strip()
+                    if tfp:
+                        tf_by_pair[p] = tfp
+        # 训练仅支持单一 timeframe；对混合 K 线设置按“多数决”选择，并过滤到同周期标的
+        tf_counts: dict[str, int] = {}
+        for p in pairs:
+            t = tf_by_pair.get(p) or str(c.get("decision_timeframe") or "").strip() or "5m"
+            tf_counts[t] = tf_counts.get(t, 0) + 1
+        chosen_tf = max(tf_counts.items(), key=lambda x: x[1])[0] if tf_counts else "5m"
+        train_pairs = [
+            p for p in pairs
+            if (tf_by_pair.get(p) or str(c.get("decision_timeframe") or "").strip() or "5m") == chosen_tf
+        ]
+        if not train_pairs:
+            train_pairs = pairs
+        if pairs and len(train_pairs) < len(pairs):
+            notes.append(
+                f"检测到混合K线周期，训练使用 {chosen_tf}，仅保留同周期标的: {', '.join(train_pairs)}"
+            )
+        if train_pairs:
+            data["pairs"] = train_pairs
+        data["timeframe"] = chosen_tf
+        if c.get("initial_equity") is not None:
+            try:
+                env_cfg["initial_equity"] = float(c.get("initial_equity"))
+            except (TypeError, ValueError):
+                pass
+        mode = str(c.get("episode_mode") or "").strip().lower()
+        if mode in ("single", "loop"):
+            env_cfg["episode_mode"] = mode
+        if c.get("reward_decay_rho") is not None:
+            try:
+                env_cfg["reward_decay_rho"] = float(c.get("reward_decay_rho"))
+            except (TypeError, ValueError):
+                pass
+        # 若页面至少勾了一个指标，则训练打开指标特征。
+        has_any_indicator = False
+        if isinstance(ps, dict):
+            for _, row in ps.items():
+                if isinstance(row, dict) and isinstance(row.get("indicators"), list) and row.get("indicators"):
+                    has_any_indicator = True
+                    break
+        env_cfg["include_indicators"] = bool(has_any_indicator or env_cfg.get("include_indicators", True))
+        tr = raw.setdefault("training", {})
+        if not isinstance(tr, dict):
+            tr = {}
+            raw["training"] = tr
+        ckd = str(checkpoint_dir_raw or "").strip()
+        if ckd:
+            tr["checkpoint_dir"] = ckd
+        # 历史预训练/实盘增量训练 两模式
+        mode = str(train_mode or "historical").strip().lower()
+        tr["run_mode"] = "live_incremental" if mode == "live" else "historical_pretrain"
+        resume_in = str(resume_checkpoint_raw or "").strip()
+        c_model = str((c.get("rl_model_path") or "")).strip()
+        # live 模式默认优先：显式输入 > 当前执行模型路径 > 训练目录最新zip
+        if mode == "live":
+            chosen_resume = resume_in or c_model
+            if not chosen_resume:
+                ckpt_dir_guess = project_root / str(tr.get("checkpoint_dir") or "")
+                if ckpt_dir_guess.is_dir():
+                    zips = sorted(ckpt_dir_guess.rglob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+                    if zips:
+                        try:
+                            chosen_resume = str(zips[0].resolve().relative_to(project_root.resolve()))
+                        except Exception:
+                            chosen_resume = str(zips[0].resolve())
+            tr["resume_path"] = chosen_resume or None
+            if tr["resume_path"]:
+                notes.append(f"live 模式续训 checkpoint: {tr['resume_path']}")
+            else:
+                notes.append("live 模式未找到可续训 checkpoint，将从头训练")
+        else:
+            tr["resume_path"] = resume_in or tr.get("resume_path")
+            if tr.get("resume_path"):
+                notes.append(f"historical 模式使用 resume_path: {tr['resume_path']}")
+        if mode == "live":
+            tr["total_timesteps"] = int(tr.get("total_timesteps") or 100000)
+
+        out_path = train_log_path.parent / "train.generated.yaml"
+        out_path.write_text(
+            yaml.safe_dump(raw, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        return out_path, notes
+
+    def _pair_to_filename(pair: str) -> str:
+        return str(pair).strip().replace("/", "_").replace(":", "_")
+
+    def _missing_data_files_from_config(effective_cfg: Path) -> tuple[list[str], dict]:
+        raw = yaml.safe_load(effective_cfg.read_text(encoding="utf-8")) or {}
+        if not isinstance(raw, dict):
+            raw = {}
+        data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+        use_synth = bool(data.get("use_synthetic"))
+        if use_synth:
+            return [], {"use_synthetic": True}
+        datadir = project_root / str(data.get("datadir", "user_data/data"))
+        exchange = str(data.get("exchange", "binance")).strip() or "binance"
+        timeframe = str(data.get("timeframe", "5m")).strip() or "5m"
+        pairs = data.get("pairs") if isinstance(data.get("pairs"), list) else []
+        miss: list[str] = []
+        for p in [str(x).strip() for x in pairs if str(x).strip()]:
+            fname = f"{_pair_to_filename(p)}-{timeframe}-futures.feather"
+            path = datadir / exchange / "futures" / fname
+            if not path.is_file():
+                miss.append(p)
+        return miss, {
+            "use_synthetic": False,
+            "datadir": str(datadir),
+            "exchange": exchange,
+            "timeframe": timeframe,
+            "pairs": [str(x).strip() for x in pairs if str(x).strip()],
+        }
+
+    def _auto_download_missing_data(
+        *,
+        missing_pairs: list[str],
+        data_info: dict,
+        logf,
+    ) -> None:
+        if not missing_pairs:
+            return
+        cfg_file = user_data_dir / "config.json"
+        if not cfg_file.is_file():
+            raise RuntimeError(f"无法自动下载：未找到 freqtrade 配置 {cfg_file}")
+        tf = str(data_info.get("timeframe") or "5m")
+        cmd = [
+            "freqtrade",
+            "download-data",
+            "--config",
+            str(cfg_file),
+            "--timeframes",
+            tf,
+            "--pairs",
+            *missing_pairs,
+            "--trading-mode",
+            "futures",
+        ]
+        logf.write(f"auto_download=true missing_pairs={','.join(missing_pairs)}\n")
+        logf.write("auto_download_cmd=" + " ".join(cmd) + "\n")
+        logf.flush()
+        res = subprocess.run(
+            cmd,
+            cwd=str(project_root),
+            stdout=logf,
+            stderr=logf,
+            env=dict(os.environ),
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"自动下载失败，退出码 {res.returncode}")
+
+    def _ensure_training_dependencies(logf) -> None:
+        """训练前检查并自动安装 RL 依赖（stable_baselines3 等）。"""
+        check_cmd = [
+            train_python,
+            "-c",
+            (
+                "import stable_baselines3, gymnasium, yaml, numpy as np; "
+                "assert int(np.__version__.split('.')[0]) >= 2; "
+                "print('deps_ok')"
+            ),
+        ]
+        check = subprocess.run(
+            check_cmd,
+            cwd=str(project_root),
+            stdout=logf,
+            stderr=logf,
+            env=dict(os.environ),
+        )
+        if check.returncode == 0:
+            return
+        req = project_root / "rl_agent" / "requirements-rl.txt"
+        if not req.is_file():
+            raise RuntimeError(f"缺少训练依赖文件: {req}")
+        install_cmd = [
+            train_python,
+            "-m",
+            "pip",
+            "install",
+            "--upgrade",
+            "--upgrade-strategy",
+            "only-if-needed",
+            "-r",
+            str(req),
+            "numpy>=2,<3",
+            "gymnasium>=1.2,<2",
+            "stable-baselines3>=2.7.1,<3",
+        ]
+        logf.write("auto_install_deps=true\n")
+        logf.write("auto_install_cmd=" + " ".join(install_cmd) + "\n")
+        logf.flush()
+        ins = subprocess.run(
+            install_cmd,
+            cwd=str(project_root),
+            stdout=logf,
+            stderr=logf,
+            env=dict(os.environ),
+        )
+        if ins.returncode != 0:
+            raise RuntimeError(f"自动安装训练依赖失败，退出码 {ins.returncode}")
+
+    def _train_status() -> dict:
+        proc = train_state.get("proc")
+        running = bool(proc is not None and proc.poll() is None)
+        exit_code = None if running or proc is None else proc.poll()
+        log_tail: list[str] = []
+        if train_log_path.exists():
+            try:
+                lines = train_log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                log_tail = lines[-120:]
+            except OSError:
+                log_tail = []
+        return {
+            "running": running,
+            "pid": int(proc.pid) if running else None,
+            "started_at": train_state.get("started_at"),
+            "config_path": train_state.get("config_path") or "",
+            "train_mode": train_state.get("train_mode") or "",
+            "checkpoint_dir": train_state.get("checkpoint_dir") or "",
+            "train_python": train_python,
+            "exit_code": exit_code,
+            "log_tail": log_tail,
+            "log_path": str(train_log_path),
+        }
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/api/state")
+    def api_state() -> JSONResponse:
+        control = rd.merged_control_disk(cfg)
+        data = rd.read_json(rd.state_path(cfg))
+        if not data:
+            rp = rd.rl_params_from_control(control)
+            return JSONResponse(
+                {
+                    "pending_strategy": True,
+                    "status_hint": (
+                        "控制台已连接，但尚未收到 Freqtrade 写回的 state.json。"
+                        "请点击「启动 RL」只会保存 control.json；必须在本机运行 "
+                        "`freqtrade trade`，且 config 里 `strategy` 设为 `RlSarStrategy`，"
+                        "并使用与启动本页相同的 `--user-data` 路径。"
+                        "策略每分析完一根 K 线后才会出现 K 线与观测层。"
+                    ),
+                    "updated_at": None,
+                    "agent_enabled": bool(control.get("agent_enabled")),
+                    "rl_params": rp,
+                    "last_action": {
+                        "label": "等待机器人推送",
+                        "detail": (
+                            "若机器人已运行仍无数据：核对 user_data 是否一致；"
+                            "当前 config 的 strategy 是否为 RlSarStrategy（不是 SarStrategy）。"
+                        ),
+                    },
+                    "candles": [],
+                    "indicator_overlays": {},
+                    "candles_by_pair": {},
+                    "indicator_overlays_by_pair": {},
+                    "chart_window_by_pair": {},
+                    "wallet": {},
+                    "positions": [],
+                    "open_stake_total": 0,
+                    "observation_layer": {},
+                    "logs": [],
+                    "model_loaded": False,
+                    "model_path": (control.get("rl_model_path") or ""),
+                }
+            )
+        # 以 control.json 为准覆盖开关：中止/启动立即反映在页面，不必等下一根 K
+        out = dict(data)
+        live_en = bool(control.get("agent_enabled"))
+        out["agent_enabled"] = live_en
+        out["agent_enabled_requested"] = live_en
+        if not live_en:
+            out["last_action"] = {
+                "label": "已暂停",
+                "detail": "网页已关闭 RL 代理（control.json）；策略不再发入场信号。K 线与观测仍随机器人刷新。",
+            }
+        # 顶部参数区与 control.json 同步，不必等下一根 K 由策略写回 state.json
+        out["rl_params"] = rd.rl_params_from_control(control)
+        out.setdefault("candles_by_pair", {})
+        out.setdefault("indicator_overlays_by_pair", {})
+        out.setdefault("chart_window_by_pair", {})
+        # 兼容旧状态：若只有顶层 candles，则按 chart_pair 回填到 by_pair
+        cp = str(out.get("chart_pair") or out.get("pair") or "").strip()
+        top_c = out.get("candles") or []
+        top_io = out.get("indicator_overlays") or {}
+        if cp and isinstance(top_c, list) and top_c:
+            out["candles_by_pair"].setdefault(cp, top_c)
+        if cp and isinstance(top_io, dict) and top_io:
+            out["indicator_overlays_by_pair"].setdefault(cp, top_io)
+        # 策略仅在每根 K 后写回 last_action；开启 RL 后可能仍为上一根的「已暂停」造成矛盾
+        if live_en:
+            la = out.get("last_action") or {}
+            if str(la.get("label") or "").strip() == "已暂停":
+                rp = out["rl_params"]
+                pairs = rp.get("selected_pairs") or []
+                sel_txt = "、".join(str(x) for x in pairs) if pairs else "（未选）"
+                mode = str(rp.get("episode_mode") or "—")
+                out["last_action"] = {
+                    "label": "RL 已启用（控制台）",
+                    "detail": (
+                        f"control.json 已为开启状态；决策间隔 "
+                        f"{rp.get('decision_timeframe') or rp.get('step_timeframe') or '—'}；"
+                        f"已选品种：{sel_txt}；初始权益 {rp.get('initial_equity', '—')}；"
+                        f"模式 {mode}。"
+                        f"详细状态将在下一根 K 由 RlSarStrategy 刷新；"
+                        f"请确认 freqtrade 与本页使用同一 --user-data。"
+                    ),
+                }
+        return JSONResponse(out)
+
+    @app.get("/api/pairs")
+    def api_pairs() -> JSONResponse:
+        wl = rd.load_whitelist_pairs(cfg)
+        catalog = rd.merged_pair_catalog(wl)
+        return JSONResponse(
+            {"pairs": wl, "catalog": catalog, "max_select": rd.MAX_SELECTED_PAIRS}
+        )
+
+    @app.get("/api/models")
+    def api_models() -> JSONResponse:
+        """扫描本地可用 PPO checkpoint（.zip），供前端下拉选择。"""
+        roots = [
+            project_root / "rl_agent" / "training" / "checkpoints",
+            project_root / "user_data" / "models",
+        ]
+        out: list[str] = []
+        seen: set[str] = set()
+        for r in roots:
+            if not r.is_dir():
+                continue
+            for p in sorted(r.rglob("*.zip")):
+                try:
+                    rel = p.resolve().relative_to(project_root.resolve())
+                    s = str(rel)
+                except Exception:
+                    s = str(p.resolve())
+                if s not in seen:
+                    seen.add(s)
+                    out.append(s)
+        return JSONResponse({"models": out})
+
+    @app.get("/api/path-history")
+    def api_path_history() -> JSONResponse:
+        return JSONResponse(_read_path_history())
+
+    @app.get("/api/train/status")
+    def api_train_status() -> JSONResponse:
+        return JSONResponse(_train_status())
+
+    @app.post("/api/train/start")
+    async def api_train_start(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        st = _train_status()
+        if st["running"]:
+            raise HTTPException(status_code=409, detail="训练任务已在运行")
+        cfg_path = _resolve_train_config(body.get("config_path"))
+        cfg_path_for_load: Path | None = cfg_path if cfg_path.is_file() else None
+        train_mode = str(body.get("train_mode") or "historical").strip().lower()
+        if train_mode not in ("historical", "live"):
+            raise HTTPException(status_code=400, detail="train_mode 须为 historical 或 live")
+        train_checkpoint_dir = str(body.get("train_checkpoint_dir") or "").strip() or None
+        resume_checkpoint = str(body.get("resume_checkpoint") or "").strip() or None
+        cfg_effective, cfg_notes = _build_train_config_from_control(
+            cfg_path_for_load,
+            body.get("control_snapshot") if isinstance(body.get("control_snapshot"), dict) else None,
+            train_checkpoint_dir,
+            train_mode,
+            resume_checkpoint,
+        )
+        _push_history("train_config_paths", str(cfg_path))
+        _push_history("train_checkpoint_dirs", train_checkpoint_dir)
+        cs = body.get("control_snapshot") if isinstance(body.get("control_snapshot"), dict) else {}
+        _push_history("inference_model_paths", str((cs or {}).get("rl_model_path") or ""))
+        _push_history("inference_model_paths", resume_checkpoint)
+        train_log_path.parent.mkdir(parents=True, exist_ok=True)
+        logf = open(train_log_path, "a", encoding="utf-8")
+        logf.write(f"\n[{_utc_now_iso()}] === start training ===\n")
+        logf.write(f"train_mode={train_mode}\n")
+        logf.write(f"base_config={cfg_path}\n")
+        logf.write(f"effective_config={cfg_effective}\n")
+        for n in cfg_notes:
+            logf.write(f"note={n}\n")
+        logf.flush()
+        # 训练前自动补数据：若缺失对应 pair/timeframe 的 feather，则先 download-data
+        try:
+            miss0, data_info = _missing_data_files_from_config(cfg_effective)
+            if not data_info.get("use_synthetic"):
+                if miss0:
+                    _auto_download_missing_data(
+                        missing_pairs=miss0,
+                        data_info=data_info,
+                        logf=logf,
+                    )
+                miss1, _ = _missing_data_files_from_config(cfg_effective)
+                if miss1:
+                    raise RuntimeError(
+                        "自动下载后仍缺少数据文件: " + ", ".join(miss1)
+                    )
+            _ensure_training_dependencies(logf)
+        except Exception as e:
+            logf.write(f"auto_download_error={e}\n")
+            logf.flush()
+            logf.close()
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        env = dict(os.environ)
+        py_path = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = str(project_root) if not py_path else f"{project_root}:{py_path}"
+        cmd = [
+            train_python,
+            "-m",
+            "rl_agent.training.train_ppo",
+            "--config",
+            str(cfg_effective),
+        ]
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(project_root),
+                stdout=logf,
+                stderr=logf,
+                env=env,
+            )
+        except OSError as e:
+            logf.close()
+            raise HTTPException(status_code=500, detail=f"启动训练失败: {e}") from e
+        train_state["proc"] = proc
+        train_state["started_at"] = _utc_now_iso()
+        train_state["config_path"] = str(cfg_effective)
+        train_state["train_mode"] = train_mode
+        train_state["checkpoint_dir"] = (
+            str(train_checkpoint_dir)
+            if train_checkpoint_dir
+            else str((yaml.safe_load(cfg_effective.read_text(encoding="utf-8")) or {}).get("training", {}).get("checkpoint_dir", ""))
+        )
+        return JSONResponse(_train_status())
+
+    @app.post("/api/train/stop")
+    def api_train_stop() -> JSONResponse:
+        proc = train_state.get("proc")
+        if proc is None or proc.poll() is not None:
+            return JSONResponse(_train_status())
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        return JSONResponse(_train_status())
+
+    @app.get("/api/control")
+    def api_control_get() -> JSONResponse:
+        return JSONResponse(rd.merged_control_disk(cfg))
+
+    @app.post("/api/control")
+    async def api_control_post(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=400, detail="JSON 无效") from None
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="请求体须为 JSON 对象")
+
+        updates: dict = {}
+
+        if "agent_enabled" in body:
+            updates["agent_enabled"] = _coerce_bool(body["agent_enabled"])
+        if "rl_model_path" in body:
+            v = body["rl_model_path"]
+            updates["rl_model_path"] = str(v).strip() if v is not None else ""
+            _push_history("inference_model_paths", updates["rl_model_path"])
+        if "max_candles_publish" in body:
+            try:
+                updates["max_candles_publish"] = int(body["max_candles_publish"])
+            except (TypeError, ValueError):
+                raise HTTPException(
+                    status_code=400, detail="max_candles_publish 须为整数"
+                ) from None
+            if not (20 <= updates["max_candles_publish"] <= 500):
+                raise HTTPException(
+                    status_code=400, detail="max_candles_publish 须在 20–500 之间"
+                )
+        if "max_log_lines" in body:
+            try:
+                updates["max_log_lines"] = int(body["max_log_lines"])
+            except (TypeError, ValueError):
+                raise HTTPException(
+                    status_code=400, detail="max_log_lines 须为整数"
+                ) from None
+            if not (50 <= updates["max_log_lines"] <= 2000):
+                raise HTTPException(
+                    status_code=400, detail="max_log_lines 须在 50–2000 之间"
+                )
+
+        if "decision_timeframe" in body:
+            tf = str(body["decision_timeframe"] or "").strip()
+            if not tf:
+                raise HTTPException(
+                    status_code=400, detail="decision_timeframe 不能为空"
+                ) from None
+            updates["decision_timeframe"] = tf
+            updates["step_timeframe"] = tf
+        elif "step_timeframe" in body:
+            tf = str(body["step_timeframe"] or "").strip()
+            if not tf:
+                raise HTTPException(
+                    status_code=400, detail="step_timeframe 不能为空"
+                ) from None
+            updates["decision_timeframe"] = tf
+            updates["step_timeframe"] = tf
+
+        if "selected_pairs" in body:
+            sp = body["selected_pairs"]
+            if not isinstance(sp, list):
+                raise HTTPException(
+                    status_code=400, detail="selected_pairs 须为字符串数组"
+                ) from None
+            sp = [str(x).strip() for x in sp if str(x).strip()]
+            seen_sp: set[str] = set()
+            sp = [p for p in sp if not (p in seen_sp or seen_sp.add(p))]
+            if len(sp) > rd.MAX_SELECTED_PAIRS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"最多选择 {rd.MAX_SELECTED_PAIRS} 个交易对",
+                )
+            whitelist = rd.load_whitelist_pairs(cfg)
+            missing = [p for p in sp if p not in whitelist]
+            if missing:
+                try:
+                    rd.append_pairs_to_config_whitelist(cfg, missing)
+                except FileNotFoundError as e:
+                    raise HTTPException(status_code=400, detail=str(e)) from e
+                except ValueError as e:
+                    raise HTTPException(status_code=400, detail=str(e)) from e
+                except OSError as e:
+                    raise HTTPException(
+                        status_code=500, detail=f"写入 config.json 失败: {e}"
+                    ) from e
+                whitelist = rd.load_whitelist_pairs(cfg)
+            for p in sp:
+                if p not in whitelist:
+                    raise HTTPException(
+                        status_code=400, detail=f"交易对无法加入白名单: {p}"
+                    )
+            updates["selected_pairs"] = sp
+
+        if "pair_settings" in body:
+            ps = body["pair_settings"]
+            if not isinstance(ps, dict):
+                raise HTTPException(
+                    status_code=400, detail="pair_settings 须为对象"
+                ) from None
+            cur = rd.merged_control_disk(cfg)
+            sel = updates.get("selected_pairs", cur.get("selected_pairs", []))
+            if "selected_pairs" in updates:
+                sel = updates["selected_pairs"]
+            whitelist = rd.load_whitelist_pairs(cfg)
+            updates["pair_settings"] = rd.validate_pair_settings(
+                list(sel), ps, whitelist
+            )
+
+        if "initial_equity" in body:
+            try:
+                eq = float(body["initial_equity"])
+            except (TypeError, ValueError):
+                raise HTTPException(
+                    status_code=400, detail="initial_equity 须为数字"
+                ) from None
+            if eq <= 0:
+                raise HTTPException(
+                    status_code=400, detail="initial_equity 须大于 0"
+                )
+            updates["initial_equity"] = eq
+
+        if "episode_mode" in body:
+            mode = str(body["episode_mode"] or "").strip().lower()
+            if mode not in ("single", "loop"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="episode_mode 须为 single（单次）或 loop（循环）",
+                )
+            updates["episode_mode"] = mode
+
+        if "reward_decay_rho" in body:
+            try:
+                rho = float(body["reward_decay_rho"])
+            except (TypeError, ValueError):
+                raise HTTPException(
+                    status_code=400, detail="reward_decay_rho 须为数字"
+                ) from None
+            if rho <= 0 or rho > 10:
+                raise HTTPException(
+                    status_code=400, detail="reward_decay_rho 须在 (0, 10] 内"
+                )
+            updates["reward_decay_rho"] = rho
+
+        merged = rd.merge_control(cfg, updates)
+        if bool(merged.get("agent_enabled")) and updates.get("agent_enabled") is True:
+            try:
+                rd.hydrate_state_from_local_history(cfg, merged)
+            except Exception as e:
+                logger.warning("启动后立即补历史K线失败: %s", e)
+        return JSONResponse(merged)
+
+    @app.get("/")
+    def index() -> FileResponse:
+        return FileResponse(static_dir / "index.html")
+
+    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    return app

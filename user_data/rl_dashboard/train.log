@@ -1,0 +1,111 @@
+
+[2026-04-09T13:01:01+00:00] === start training ===
+train_mode=historical
+base_config=/Users/oscar/Develop/VN-Freq/rl_agent/training/config.example.yaml
+effective_config=/Users/oscar/Develop/VN-Freq/user_data/rl_dashboard/train.generated.yaml
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/Users/oscar/Develop/VN-Freq/rl_agent/training/train_ppo.py", line 152, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/Users/oscar/Develop/VN-Freq/rl_agent/training/train_ppo.py", line 80, in main
+    df, plist = load_aligned_multi_pair_ohlcv(
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/oscar/Develop/VN-Freq/rl_agent/data/datasets.py", line 33, in load_aligned_multi_pair_ohlcv
+    frames[p] = load_futures_feather_by_pair(datadir, exchange, p, timeframe)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/oscar/Develop/VN-Freq/rl_agent/data/ohlcv_loader.py", line 42, in load_futures_feather_by_pair
+    return load_futures_feather(path)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/oscar/Develop/VN-Freq/rl_agent/data/ohlcv_loader.py", line 19, in load_futures_feather
+    raise FileNotFoundError(f"数据文件不存在: {path}")
+FileNotFoundError: 数据文件不存在: /Users/oscar/Develop/VN-Freq/user_data/data/binance/futures/BTC_USDT_USDT-1m-futures.feather
+
+[2026-04-09T13:02:12+00:00] === start training ===
+train_mode=historical
+base_config=/Users/oscar/Develop/VN-Freq/rl_agent/training/config.example.yaml
+effective_config=/Users/oscar/Develop/VN-Freq/user_data/rl_dashboard/train.generated.yaml
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/Users/oscar/Develop/VN-Freq/rl_agent/training/train_ppo.py", line 152, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/Users/oscar/Develop/VN-Freq/rl_agent/training/train_ppo.py", line 80, in main
+    df, plist = load_aligned_multi_pair_ohlcv(
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/oscar/Develop/VN-Freq/rl_agent/data/datasets.py", line 33, in load_aligned_multi_pair_ohlcv
+    frames[p] = load_futures_feather_by_pair(datadir, exchange, p, timeframe)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/oscar/Develop/VN-Freq/rl_agent/data/ohlcv_loader.py", line 42, in load_futures_feather_by_pair
+    return load_futures_feather(path)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/oscar/Develop/VN-Freq/rl_agent/data/ohlcv_loader.py", line 19, in load_futures_feather
+    raise FileNotFoundError(f"数据文件不存在: {path}")
+FileNotFoundError: 数据文件不存在: /Users/oscar/Develop/VN-Freq/user_data/data/binance/futures/BTC_USDT_USDT-1m-futures.feather
+
+[2026-04-09T13:13:02+00:00] === start training ===
+train_mode=historical
+base_config=/Users/oscar/Develop/VN-Freq/rl_agent/training/config.example.yaml
+effective_config=/Users/oscar/Develop/VN-Freq/user_data/rl_dashboard/train.generated.yaml
+note=检测到混合K线周期，训练使用 5m，仅保留同周期标的: BTC/USDT:USDT, DOGE/USDT:USDT
+auto_download=true missing_pairs=BTC/USDT:USDT,DOGE/USDT:USDT
+auto_download_cmd=freqtrade download-data --config /Users/oscar/Develop/VN-Freq/user_data/config.json --timeframes 5m --pairs BTC/USDT:USDT DOGE/USDT:USDT --trading-mode futures
+2026-04-09 21:13:03,128 - freqtrade - INFO - freqtrade 2026.2
+2026-04-09 21:13:04,247 - freqtrade.configuration.load_config - INFO - Using config: /Users/oscar/Develop/VN-Freq/user_data/config.json ...
+2026-04-09 21:13:04,249 - freqtrade.loggers - INFO - Enabling colorized output.
+2026-04-09 21:13:04,249 - freqtrade.loggers - INFO - Logfile configured
+2026-04-09 21:13:04,249 - freqtrade.loggers - INFO - Verbosity set to 0
+2026-04-09 21:13:04,250 - freqtrade.configuration.configuration - INFO - Using user-data directory: /Users/oscar/Develop/VN-Freq/user_data ...
+2026-04-09 21:13:04,250 - freqtrade.configuration.configuration - INFO - Using data directory: /Users/oscar/Develop/VN-Freq/user_data/data/binance ...
+2026-04-09 21:13:04,250 - freqtrade.configuration.configuration - INFO - Using pairs ['BTC/USDT:USDT', 'DOGE/USDT:USDT']
+2026-04-09 21:13:04,250 - freqtrade.configuration.configuration - INFO - timeframes --timeframes: ['5m']
+2026-04-09 21:13:04,250 - freqtrade.configuration.configuration - INFO - Detected --trading-mode: futures
+2026-04-09 21:13:04,251 - freqtrade.exchange.check_exchange - INFO - Checking exchange...
+2026-04-09 21:13:04,255 - freqtrade.exchange.check_exchange - INFO - Exchange "binance" is officially supported by the Freqtrade development team.
+2026-04-09 21:13:04,255 - freqtrade.configuration.config_validation - INFO - Validating configuration ...
+2026-04-09 21:13:04,386 - freqtrade.exchange.exchange - INFO - Instance is running with dry_run enabled
+2026-04-09 21:13:04,387 - freqtrade.exchange.exchange - INFO - Using CCXT 4.5.45
+2026-04-09 21:13:04,387 - freqtrade.exchange.exchange - INFO - Applying additional ccxt config: {'options': {'defaultType': 'swap'}}
+2026-04-09 21:13:04,391 - freqtrade.exchange.exchange - INFO - Applying additional ccxt config: {'options': {'defaultType': 'swap'}}
+2026-04-09 21:13:04,396 - freqtrade.exchange.exchange - INFO - Using Exchange "Binance"
+2026-04-09 21:13:04,396 - freqtrade.resolvers.exchange_resolver - INFO - Using resolved exchange 'Binance'...
+2026-04-09 21:13:04,396 - freqtrade.exchange.exchange - INFO - Markets were not loaded. Loading them now..
+2026-04-09 21:13:05,113 - freqtrade.data.history.history_utils - INFO - About to download pairs: ['BTC/USDT:USDT', 'DOGE/USDT:USDT'], intervals: ['5m'] to 
+/Users/oscar/Develop/VN-Freq/user_data/data/binance
+2026-04-09 21:13:07,016 - freqtrade.data.history.history_utils - INFO - .
+2026-04-09 21:13:07,226 - freqtrade.data.history.history_utils - INFO - Download history data for "BTC/USDT:USDT", 5m, futures and store in /Users/oscar/Develop/VN-Freq/user_data/data/binance. From 
+start to now
+2026-04-09 21:13:08,053 - freqtrade.data.history.history_utils - INFO - Downloaded data for BTC/USDT:USDT, 5m, futures with length 8639.
+2026-04-09 21:13:08,197 - freqtrade.data.history.history_utils - INFO - .
+2026-04-09 21:13:08,493 - freqtrade.data.history.history_utils - INFO - Download history data for "BTC/USDT:USDT", 1h, mark and store in /Users/oscar/Develop/VN-Freq/user_data/data/binance. From start
+to now
+2026-04-09 21:13:08,932 - freqtrade.data.history.history_utils - INFO - Downloaded data for BTC/USDT:USDT, 1h, mark with length 719.
+2026-04-09 21:13:08,938 - freqtrade.data.history.history_utils - INFO - .
+2026-04-09 21:13:09,206 - freqtrade.data.history.history_utils - INFO - Download history data for "BTC/USDT:USDT", 1h, funding_rate and store in /Users/oscar/Develop/VN-Freq/user_data/data/binance. 
+From start to now
+2026-04-09 21:13:09,326 - freqtrade.data.history.history_utils - INFO - Downloaded data for BTC/USDT:USDT, 1h, funding_rate with length 90.
+2026-04-09 21:13:09,333 - freqtrade.data.history.history_utils - INFO - Download history data for "DOGE/USDT:USDT", 5m, futures and store in /Users/oscar/Develop/VN-Freq/user_data/data/binance. From 
+start to now
+2026-04-09 21:13:09,969 - freqtrade.data.history.history_utils - INFO - Downloaded data for DOGE/USDT:USDT, 5m, futures with length 8639.
+2026-04-09 21:13:09,982 - freqtrade.data.history.history_utils - INFO - Download history data for "DOGE/USDT:USDT", 1h, mark and store in /Users/oscar/Develop/VN-Freq/user_data/data/binance. From 
+start to now
+2026-04-09 21:13:10,430 - freqtrade.data.history.history_utils - INFO - Downloaded data for DOGE/USDT:USDT, 1h, mark with length 719.
+2026-04-09 21:13:10,437 - freqtrade.data.history.history_utils - INFO - Download history data for "DOGE/USDT:USDT", 1h, funding_rate and store in /Users/oscar/Develop/VN-Freq/user_data/data/binance. 
+From start to now
+2026-04-09 21:13:10,605 - freqtrade.data.history.history_utils - INFO - Downloaded data for DOGE/USDT:USDT, 1h, funding_rate with length 90.
+Timeframe                  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 3/3 100% • 0:00:02 • 0:00:00
+Downloading DOGE/USDT:USDT ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 2/2 100% • 0:00:03 • 0:00:00
+请安装: pip install -r rl_agent/requirements-rl.txt
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/Users/oscar/Develop/VN-Freq/rl_agent/training/train_ppo.py", line 152, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/Users/oscar/Develop/VN-Freq/rl_agent/training/train_ppo.py", line 94, in main
+    raise err
+  File "/Users/oscar/Develop/VN-Freq/rl_agent/training/train_ppo.py", line 89, in main
+    from stable_baselines3 import PPO
+ModuleNotFoundError: No module named 'stable_baselines3'

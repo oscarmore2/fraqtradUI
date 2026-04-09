@@ -8,6 +8,7 @@ rem 可选环境变量:
 rem   VN_FREQ_CONDA_ENV   默认 vn_freq
 rem   VN_FREQ_PYTHON      默认 3.11
 rem   VN_FREQ_SKIP_UI     若设为 1 则跳过复制 FreqUI
+rem   VN_FREQ_INSTALL_RL 若设为 1 且存在 rl_agent\requirements-rl.txt 则额外安装 RL 训练依赖（同一环境）
 
 set "ENV_NAME=vn_freq"
 if not "%VN_FREQ_CONDA_ENV%"=="" set "ENV_NAME=%VN_FREQ_CONDA_ENV%"
@@ -46,6 +47,17 @@ if errorlevel 1 (
 echo ==^> 安装 / 更新 pip 依赖
 call conda run -n "%ENV_NAME%" pip install -r "%REQ%"
 if errorlevel 1 exit /b 1
+
+set "RL_REQ=%ROOT%\rl_agent\requirements-rl.txt"
+if "%VN_FREQ_INSTALL_RL%"=="1" (
+  if exist "%RL_REQ%" (
+    echo ==^> 安装 RL 依赖（VN_FREQ_INSTALL_RL=1）
+    call conda run -n "%ENV_NAME%" pip install -r "%RL_REQ%"
+    if errorlevel 1 exit /b 1
+  ) else (
+    echo 警告: VN_FREQ_INSTALL_RL=1 但未找到 %RL_REQ%，跳过。
+  )
+)
 
 echo ==^> 初始化 user_data 目录结构
 call conda run -n "%ENV_NAME%" freqtrade create-userdir --userdir "%USERDIR%"

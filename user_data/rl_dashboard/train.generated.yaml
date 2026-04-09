@@ -1,0 +1,40 @@
+data:
+  datadir: user_data/data
+  exchange: binance
+  pairs:
+  - BTC/USDT:USDT
+  - DOGE/USDT:USDT
+  timeframe: 5m
+  use_synthetic: false
+  synthetic_bars: 800
+env:
+  window: 64
+  initial_equity: 10000.0
+  stake_fraction: 0.1
+  leverage_min: 1.0
+  leverage_max: 10.0
+  leverage_bins: 5
+  maker_fee_bps: 2.0
+  taker_fee_bps: 5.0
+  episode_mode: loop
+  reward_decay_rho: 0.95
+  reward_type: equity_delta
+  reward_clip: null
+  max_episode_steps: null
+  include_indicators: true
+  random_start: true
+  execution_model: level_a
+  limit_offset_bins: 5
+  order_ttl_bars: 3
+training:
+  algorithm: PPO
+  total_timesteps: 50000
+  learning_rate: 0.0003
+  n_steps: 2048
+  batch_size: 64
+  seed: 42
+  checkpoint_dir: rl_agent/training/checkpoints
+  save_freq: 10000
+  vec_normalize: false
+  resume_path: null
+  run_mode: historical_pretrain

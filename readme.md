@@ -59,6 +59,7 @@ chmod +x setup_debian.sh start_bot_debian.sh
 | `VN_FREQ_CONDA_ENV` | `vn_freq` | Conda 环境名 |
 | `VN_FREQ_PYTHON` | `3.11` | 仅创建新环境时使用 |
 | `VN_FREQ_SKIP_UI` | 未设置 | 设为 `1` 时跳过复制 FreqUI |
+| `VN_FREQ_INSTALL_RL` | 未设置 | 设为 `1` 且存在 `rl_agent/requirements-rl.txt` 时，额外安装 RL 训练依赖（仍装在同一环境中） |
 
 若已存在 `user_data/config.json` 等文件，`create-userdir` 会补全子目录；**不会**自动覆盖你改过的配置。本仓库已附带一份可用的 **`user_data/config.json`**（`dry_run`、黄金对白名单、`api_server`）。
 
@@ -84,6 +85,14 @@ pip install -r requirements.txt
 conda activate vn_freq
 pip install -e "./freqtrade-2026.2[plot]"
 ```
+
+#### 强化学习（可选）
+
+- 与主项目**共用**同一 Conda 环境 **`vn_freq`**，**不要**为 RL 再建 `vn_freq_rl` 等第二个环境。
+- **切换环境**：在终端执行 `conda activate vn_freq`；退出当前环境可用 `conda deactivate`。
+- 安装 RL 额外依赖（仍在已激活的 `vn_freq` 内）：`pip install -r rl_agent/requirements-rl.txt`（该文件**未**并入根目录 `requirements.txt`，以避免与 Starlette 钉选冲突）。
+- 训练与观测说明见 [`rl_agent/README.md`](rl_agent/README.md)；设计见 [`docs/RL_AGENT_MODULE_PLAN.md`](docs/RL_AGENT_MODULE_PLAN.md)。
+- 若使用 [`setup_env.sh`](setup_env.sh)、[`setup_debian.sh`](setup_debian.sh) 或 Windows 的 [`setup_env.cmd`](setup_env.cmd)，可设置 `VN_FREQ_INSTALL_RL=1` 在安装主依赖后自动安装 `rl_agent/requirements-rl.txt`（环境变量说明见 **0. 一键配置环境** 中的表格）。未设置该变量时，可在 **Anaconda Prompt** 中 `conda activate vn_freq` 后手动执行 `pip install -r rl_agent/requirements-rl.txt`。
 
 ### 2. 初始化用户数据目录（手动）
 

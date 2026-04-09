@@ -5,6 +5,7 @@
 #   VN_FREQ_CONDA_ENV   默认 vn_freq
 #   VN_FREQ_PYTHON      默认 3.11
 #   VN_FREQ_SKIP_UI     若设为 1 则跳过复制 FreqUI
+#   VN_FREQ_INSTALL_RL  若设为 1 且存在 rl_agent/requirements-rl.txt 则额外安装 RL 依赖（同一环境）
 
 # 允许用户误用 `sh setup_env.sh` 时自动切换到 bash
 if [ -z "${BASH_VERSION:-}" ]; then
@@ -51,6 +52,14 @@ fi
 
 echo "==> 安装 / 更新 pip 依赖"
 conda run -n "$ENV_NAME" pip install -r "$REQ"
+
+RL_REQ="$ROOT/rl_agent/requirements-rl.txt"
+if [[ "${VN_FREQ_INSTALL_RL:-0}" == "1" ]] && [[ -f "$RL_REQ" ]]; then
+  echo "==> 安装 RL 依赖（VN_FREQ_INSTALL_RL=1）: $RL_REQ"
+  conda run -n "$ENV_NAME" pip install -r "$RL_REQ"
+elif [[ "${VN_FREQ_INSTALL_RL:-0}" == "1" ]]; then
+  echo "警告: 已设置 VN_FREQ_INSTALL_RL=1 但未找到 $RL_REQ，跳过。" >&2
+fi
 
 echo "==> 初始化 user_data 目录结构"
 conda run -n "$ENV_NAME" freqtrade create-userdir --userdir "$USERDIR"

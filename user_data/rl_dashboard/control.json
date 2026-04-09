@@ -1,0 +1,39 @@
+{
+  "agent_enabled": false,
+  "rl_model_path": "rl_agent/training/checkpoints/model.zip",
+  "max_candles_publish": 500,
+  "max_log_lines": 2000,
+  "decision_timeframe": "1m",
+  "step_timeframe": "1m",
+  "initial_equity": 10000.0,
+  "episode_mode": "loop",
+  "reward_decay_rho": 0.95,
+  "selected_pairs": [
+    "BTC/USDT:USDT",
+    "DOGE/USDT:USDT",
+    "ETH/USDT:USDT"
+  ],
+  "pair_settings": {
+    "BTC/USDT:USDT": {
+      "candle_timeframe": "5m",
+      "indicators": [
+        "rsi_14",
+        "sar"
+      ]
+    },
+    "DOGE/USDT:USDT": {
+      "candle_timeframe": "5m",
+      "indicators": [
+        "rsi_14",
+        "sar"
+      ]
+    },
+    "ETH/USDT:USDT": {
+      "candle_timeframe": "1m",
+      "indicators": [
+        "rsi_14",
+        "sar"
+      ]
+    }
+  }
+}

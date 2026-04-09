@@ -1,0 +1,10 @@
+# RL 训练依赖（在 conda 环境 vn_freq 中安装：conda activate vn_freq && pip install -r rl_agent/requirements-rl.txt）
+# 勿与根目录 requirements.txt 合并，以免与 Starlette 钉选冲突。
+gymnasium>=1.2,<2
+numpy>=2.0,<3
+pandas>=2.1,<3
+pyarrow>=14,<22
+pyyaml>=6,<7
+torch>=2.1,<3
+stable-baselines3>=2.7.1,<3
+pytest>=8,<9

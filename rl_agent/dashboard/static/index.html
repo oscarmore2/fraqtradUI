@@ -1,0 +1,1109 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VN-Freq RL 控制台</title>
+  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+  <style>
+    :root {
+      --bg: #0f1114;
+      --panel: #181b20;
+      --border: #2a2f38;
+      --text: #e8eaed;
+      --muted: #8b919a;
+      --accent: #3d8bfd;
+      --ok: #3fb950;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      padding: 1rem 1.5rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+    h1 { font-size: 1.15rem; font-weight: 600; margin: 0; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); font-size: 0.8rem; }
+    main { padding: 1rem 1.5rem 2rem; max-width: 1400px; margin: 0 auto; }
+    .grid {
+      display: grid;
+      grid-template-columns: 380px 1fr;
+      gap: 1rem;
+      align-items: start;
+    }
+    @media (max-width: 1024px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem;
+    }
+    .panel h2 {
+      margin: 0 0 0.75rem;
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 0.25rem; }
+    input[type="text"], input[type="number"], select {
+      width: 100%;
+      padding: 0.5rem 0.6rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0d0f12;
+      color: var(--text);
+      font-size: 0.875rem;
+      margin-bottom: 0.65rem;
+    }
+    select { cursor: pointer; }
+    input:disabled, select:disabled { opacity: 0.45; cursor: not-allowed; }
+    hr.sep { border: none; border-top: 1px solid var(--border); margin: 1rem 0; }
+    .row { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.5rem; }
+    button {
+      padding: 0.55rem 1rem;
+      border-radius: 8px;
+      border: none;
+      font-size: 0.875rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-ok { background: var(--ok); color: #0d1117; }
+    .btn-danger { background: #da3633; color: #fff; }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.25rem 0.6rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .status-on { background: rgba(63, 185, 80, 0.15); color: var(--ok); }
+    .status-off { background: rgba(218, 54, 51, 0.15); color: #f85149; }
+    #chart-wrap { height: 380px; position: relative; }
+    #chart { width: 100%; height: 100%; }
+    #rsi-wrap { height: 120px; margin-top: 4px; position: relative; }
+    #rsiChart { width: 100%; height: 100%; }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+      gap: 0.65rem;
+      margin-bottom: 1rem;
+    }
+    .metric {
+      background: #0d0f12;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.65rem 0.75rem;
+    }
+    .metric .k { font-size: 0.7rem; color: var(--muted); text-transform: uppercase; }
+    .metric .v { font-size: 1.05rem; font-weight: 600; margin-top: 0.2rem; }
+    #logs {
+      height: 200px;
+      overflow: auto;
+      font-family: ui-monospace, monospace;
+      font-size: 0.75rem;
+      line-height: 1.45;
+      background: #0d0f12;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.6rem;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    #trainLogs {
+      height: 180px;
+      overflow: auto;
+      font-family: ui-monospace, monospace;
+      font-size: 0.74rem;
+      line-height: 1.4;
+      background: #0d0f12;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.6rem;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    table.pair-table { width: 100%; border-collapse: collapse; font-size: 0.72rem; }
+    table.pair-table th, table.pair-table td {
+      text-align: left;
+      padding: 0.35rem 0.25rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    table.pair-table th { color: var(--muted); font-weight: 500; }
+    table.pair-table .pair-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+    table.pair-table label { display: inline; margin: 0; font-size: inherit; color: var(--text); }
+    table.pair-table input[type="checkbox"] { margin: 0 0.15rem 0 0; vertical-align: middle; }
+    .pair-tf { width: 72px !important; margin-bottom: 0 !important; padding: 0.25rem !important; font-size: 0.7rem !important; }
+    .empty { color: var(--muted); font-size: 0.85rem; }
+    #obsBox { font-size: 0.78rem; line-height: 1.5; color: var(--muted); }
+    .panel-block { margin-bottom: 0; }
+    .pair-section {
+      margin-top: 1rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+    }
+    .pair-section h2 { margin-top: 0; }
+    .pair-picker-cell { position: relative; min-width: 160px; }
+    .pair-combo { position: relative; }
+    .pair-search {
+      width: 100% !important;
+      margin-bottom: 0 !important;
+      font-size: 0.72rem !important;
+      padding: 0.35rem 0.4rem !important;
+    }
+    .pair-dropdown {
+      display: none;
+      position: absolute;
+      left: 0;
+      right: 0;
+      z-index: 20;
+      max-height: 180px;
+      overflow: auto;
+      background: #0d0f12;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      margin-top: 2px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    }
+    .pair-dropdown button {
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 0.4rem 0.5rem;
+      border: none;
+      border-radius: 0;
+      background: transparent;
+      color: var(--text);
+      font-size: 0.72rem;
+      cursor: pointer;
+    }
+    .pair-dropdown button:hover { background: #1a1e26; }
+    .btn-row-remove {
+      padding: 0.2rem 0.45rem !important;
+      font-size: 1rem;
+      line-height: 1;
+      background: #2a2f38;
+      color: var(--text);
+    }
+    .btn-row-remove:hover { background: #3d4450; }
+    .btn-add-row {
+      margin-top: 0.5rem;
+      padding: 0.4rem 0.75rem !important;
+      background: #2a2f38;
+      color: var(--text);
+      font-size: 0.8rem;
+    }
+    .btn-add-row:hover { background: #3d4450; }
+    .chart-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.5rem;
+    }
+    .chart-panel-head h2 { margin: 0; }
+    .chart-nav { display: flex; gap: 0.35rem; }
+    .chart-nav button {
+      padding: 0.35rem 0.65rem;
+      background: #2a2f38;
+      color: var(--text);
+      font-size: 0.85rem;
+      border-radius: 6px;
+    }
+    .chart-nav button:hover { background: #3d4450; }
+    #chart-wrap { position: relative; }
+    #atr-wrap { height: 100px; margin-top: 4px; position: relative; display: none; }
+    #atrChart { width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>VN-Freq · RL 控制台</h1>
+      <div class="sub">观测层矩阵经 z-score 后供 Agent；图表主品种为所选列表第一项（与 Freqtrade 白名单一致）</div>
+    </div>
+    <div>
+      <span id="pill" class="status-pill status-off">未连接</span>
+      <span class="sub" id="updated"></span>
+    </div>
+  </header>
+  <main>
+    <div class="grid">
+      <aside class="panel">
+        <div class="panel-block">
+        <h2>初始参数</h2>
+        <label for="modelPath">模型路径（PPO checkpoint）</label>
+        <input type="text" id="modelPath" placeholder="/path/to/model.zip" autocomplete="off" list="modelPathList" />
+        <datalist id="modelPathList"></datalist>
+        <div class="row" style="margin-top:-0.25rem;margin-bottom:0.5rem">
+          <button type="button" class="btn-add-row" id="btnRefreshModels" style="margin-top:0">刷新模型列表</button>
+        </div>
+        <label for="maxCandles">K 线推送条数</label>
+        <input type="number" id="maxCandles" min="20" max="500" step="10" />
+        <label for="maxLogs">日志保留行数</label>
+        <input type="number" id="maxLogs" min="50" max="2000" step="50" />
+        <hr class="sep" />
+        <p class="sub" style="margin:0 0 0.5rem">决策步长：每次观察并决定 action 的间隔（建议与策略主周期一致）</p>
+        <label for="decisionTf">决策间隔（decision_timeframe）</label>
+        <input type="text" id="decisionTf" placeholder="5m" autocomplete="off" title="如 1m、5m、15m、1h" />
+        <hr class="sep" />
+        <p class="sub" style="margin:0 0 0.5rem">环境与奖励（ρ 仅循环模式）</p>
+        <label for="initialEquity">初始权益（模拟/对照训练）</label>
+        <input type="number" id="initialEquity" min="1" step="100" />
+        <label for="episodeMode">运行模式</label>
+        <select id="episodeMode">
+          <option value="single">单次模式</option>
+          <option value="loop">循环模式</option>
+        </select>
+        <label for="rewardRho">衰减系数 ρ（仅循环：reward × ρ^refill）</label>
+        <input type="number" id="rewardRho" step="0.01" min="0.01" max="10" />
+        </div>
+        <div class="pair-section panel-block">
+        <h2>交易对与盘口（最多 <span id="maxSel">5</span> 个）</h2>
+        <p class="sub" style="margin:0 0 0.5rem">候选含常用 USDT 永续；保存时若不在 <code>pair_whitelist</code> 将自动写入 <code>user_data/config.json</code>（新增品种后若机器人未加载该交易对，请重启 <code>freqtrade trade</code>）。每行可选 K 线与指标。</p>
+        <div style="overflow-x:auto; max-height:280px;">
+          <table class="pair-table" id="pairTable">
+            <thead><tr><th>选</th><th>品种</th><th>K线</th><th>RSI</th><th>EMA</th><th>ATR</th><th>SAR</th><th></th></tr></thead>
+            <tbody id="pairRows"></tbody>
+          </table>
+        </div>
+        <button type="button" class="btn-add-row" id="btnAddPair">+ 添加交易对</button>
+        <p class="empty" id="pairEmpty" style="display:none">无法加载候选列表：请检查 config.json 与控制台路径。</p>
+        <div class="row">
+          <button type="button" class="btn-ok" id="btnStart">启动 RL 代理</button>
+          <button type="button" class="btn-danger" id="btnStop">中止 RL 代理</button>
+        </div>
+        <div class="row">
+          <button type="button" class="btn-primary" id="btnSave">保存参数</button>
+        </div>
+        </div>
+      </aside>
+      <section>
+        <div class="metrics" id="metrics"></div>
+        <div class="panel" style="margin-bottom:1rem;">
+          <div class="chart-panel-head">
+            <h2>K 线 · <span id="chartPairLabel" class="sub">—</span></h2>
+            <div id="chartNav" class="chart-nav" style="display:none" aria-label="切换品种">
+              <button type="button" id="chartPrev" title="上一品种">◀</button>
+              <button type="button" id="chartNext" title="下一品种">▶</button>
+            </div>
+          </div>
+          <div id="chart-wrap"><div id="chart"></div></div>
+          <div id="rsi-wrap"><div id="rsiChart"></div></div>
+          <div id="atr-wrap"><div id="atrChart"></div></div>
+          <p class="empty" id="chartHint" style="margin:0.5rem 0 0">等待策略推送数据…</p>
+        </div>
+        <div class="panel" style="margin-bottom:1rem;">
+          <h2>观测层（正则化矩阵摘要）</h2>
+          <div id="obsBox" class="empty">—</div>
+        </div>
+        <div class="panel" style="margin-bottom:1rem;">
+          <h2>训练任务（网页启动）</h2>
+          <p class="sub" style="margin:0 0 0.5rem">训练配置由当前页面参数自动生成，无需手填 YAML。</p>
+          <label for="trainCkptDir">训练保存目录（checkpoint_dir）</label>
+          <input type="text" id="trainCkptDir" value="rl_agent/training/checkpoints" autocomplete="off" list="trainCkptDirList" />
+          <datalist id="trainCkptDirList"></datalist>
+          <label for="trainResumePath">续训 checkpoint（实盘增量可选）</label>
+          <input type="text" id="trainResumePath" placeholder="留空则自动用当前模型或最新checkpoint" autocomplete="off" list="modelPathList" />
+          <div class="row">
+            <button type="button" class="btn-ok" id="btnTrainStartHist">历史预训练</button>
+            <button type="button" class="btn-ok" id="btnTrainStartLive">实盘增量训练</button>
+            <button type="button" class="btn-danger" id="btnTrainStop">停止训练</button>
+            <button type="button" class="btn-add-row" id="btnTrainRefresh" style="margin-top:0">刷新状态</button>
+          </div>
+          <p class="sub" id="trainStatusText" style="margin:0.4rem 0">训练状态：—</p>
+          <div id="trainLogs"></div>
+        </div>
+        <div class="grid" style="grid-template-columns: 1fr 1fr; margin-bottom:1rem;">
+          <div class="panel">
+            <h2>当前动作</h2>
+            <div id="actionBox" class="empty">—</div>
+          </div>
+          <div class="panel">
+            <h2>持仓</h2>
+            <div id="posBox"></div>
+          </div>
+        </div>
+        <div class="panel">
+          <h2>运行日志</h2>
+          <div id="logs"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script>
+    const pill = document.getElementById("pill");
+    const updated = document.getElementById("updated");
+    const chartEl = document.getElementById("chart");
+    const rsiEl = document.getElementById("rsiChart");
+    const atrEl = document.getElementById("atrChart");
+    const chartHint = document.getElementById("chartHint");
+    const chartNav = document.getElementById("chartNav");
+    let chart = null, series = null, sarLine = null, emaLine = null, atrLine = null;
+    let rsiChart = null, rsiLine = null, atrChart = null;
+    const TF_OPTS = ["1m","3m","5m","15m","30m","1h","4h","1d"];
+
+    let pairCatalog = [];
+    let modelCatalog = [];
+    let pathHistory = {
+      inference_model_paths: [],
+      train_checkpoint_dirs: [],
+    };
+    let maxPairs = 5;
+    let chartViewIndex = 0;
+    let lastStateSnapshot = null;
+    let pairDropdownCloseTimer = null;
+    let chartTimeSyncSubscribed = false;
+
+    function normalizePairKey(v) {
+      return String(v || "")
+        .replace(/[\u200B-\u200D\uFEFF]/g, "") // zero-width chars
+        .replace(/\s+/g, "") // all spaces/tabs/newlines
+        .trim()
+        .toUpperCase();
+    }
+
+    function syncRhoField() {
+      const loop = document.getElementById("episodeMode").value === "loop";
+      document.getElementById("rewardRho").disabled = !loop;
+    }
+
+    function getPairValue(tr) {
+      const h = tr.querySelector(".pair-value");
+      return (h && h.value) ? h.value.trim() : "";
+    }
+
+    function otherRowsPairSet(exceptTr) {
+      const s = new Set();
+      document.querySelectorAll("#pairRows tr").forEach(tr => {
+        if (tr === exceptTr) return;
+        const v = getPairValue(tr);
+        if (v) s.add(v);
+      });
+      return s;
+    }
+
+    function filterCatalogForRow(tr, query) {
+      const taken = otherRowsPairSet(tr);
+      const q = (query || "").trim().toLowerCase();
+      return pairCatalog.filter(p => {
+        if (taken.has(p)) return false;
+        if (!q) return true;
+        return p.toLowerCase().includes(q);
+      });
+    }
+
+    function closeAllPairDropdowns() {
+      document.querySelectorAll(".pair-dropdown").forEach(d => { d.style.display = "none"; });
+    }
+
+    function openPairDropdown(tr) {
+      closeAllPairDropdowns();
+      const dd = tr.querySelector(".pair-dropdown");
+      const inp = tr.querySelector(".pair-search");
+      const list = filterCatalogForRow(tr, inp.value);
+      dd.innerHTML = list.slice(0, 80).map(p =>
+        `<button type="button" data-pair="${p.replace(/"/g, "&quot;")}">${p}</button>`
+      ).join("");
+      if (!list.length) dd.innerHTML = "<span class=\"sub\" style=\"padding:0.5rem;display:block\">无匹配候选</span>";
+      dd.style.display = "block";
+    }
+
+    function setRowPair(tr, pairStr) {
+      const hidden = tr.querySelector(".pair-value");
+      const inp = tr.querySelector(".pair-search");
+      hidden.value = pairStr;
+      inp.value = pairStr;
+      closeAllPairDropdowns();
+    }
+
+    function onPairCheck(e) {
+      if (!e.target.classList.contains("pair-sel")) return;
+      const n = document.querySelectorAll("#pairRows .pair-sel:checked").length;
+      const max = parseInt(document.getElementById("maxSel").textContent, 10) || 5;
+      if (n > max) {
+        e.target.checked = false;
+        alert("最多选择 " + max + " 个交易对");
+      }
+    }
+
+    function buildTfSelect() {
+      return TF_OPTS.map(t => `<option value="${t}">${t}</option>`).join("");
+    }
+
+    function addPairRow(preset) {
+      const tb = document.getElementById("pairRows");
+      const max = parseInt(document.getElementById("maxSel").textContent, 10) || 5;
+      if (tb.querySelectorAll("tr").length >= max) {
+        alert("最多 " + max + " 行");
+        return;
+      }
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td><input type="checkbox" class="pair-sel" /></td>
+        <td class="pair-picker-cell">
+          <input type="hidden" class="pair-value" value="" />
+          <div class="pair-combo">
+            <input type="text" class="pair-search" placeholder="筛选或选择…" autocomplete="off" />
+            <div class="pair-dropdown"></div>
+          </div>
+        </td>
+        <td><select class="pair-tf candle-tf">${buildTfSelect()}</select></td>
+        <td><label><input type="checkbox" class="pair-ind" data-ind="rsi_14"/>RSI</label></td>
+        <td><label><input type="checkbox" class="pair-ind" data-ind="ema_20"/>EMA</label></td>
+        <td><label><input type="checkbox" class="pair-ind" data-ind="atr_14"/>ATR</label></td>
+        <td><label><input type="checkbox" class="pair-ind" data-ind="sar"/>SAR</label></td>
+        <td><button type="button" class="btn-row-remove" title="删除此行">−</button></td>
+      `;
+      tb.appendChild(tr);
+      const ps = preset || {};
+      if (ps.pair) {
+        setRowPair(tr, ps.pair);
+      }
+      if (ps.candle_timeframe) {
+        const s = tr.querySelector(".candle-tf");
+        if ([...s.options].some(o => o.value === ps.candle_timeframe)) s.value = ps.candle_timeframe;
+      }
+      tr.querySelectorAll(".pair-ind").forEach(cb => { cb.checked = false; });
+      if (Array.isArray(ps.indicators)) {
+        ps.indicators.forEach(iid => {
+          const el = tr.querySelector(`.pair-ind[data-ind="${iid}"]`);
+          if (el) el.checked = true;
+        });
+      }
+      if (ps.checked) tr.querySelector(".pair-sel").checked = true;
+
+      const search = tr.querySelector(".pair-search");
+      search.addEventListener("focus", () => {
+        clearTimeout(pairDropdownCloseTimer);
+        openPairDropdown(tr);
+      });
+      search.addEventListener("input", () => openPairDropdown(tr));
+      search.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") closeAllPairDropdowns();
+      });
+      tr.querySelector(".pair-dropdown").addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button[data-pair]");
+        if (!btn) return;
+        const p = btn.getAttribute("data-pair");
+        if (otherRowsPairSet(tr).has(p)) {
+          alert("该品种已在其他行选择");
+          return;
+        }
+        setRowPair(tr, p);
+      });
+      tr.querySelector(".btn-row-remove").addEventListener("click", () => {
+        tr.remove();
+      });
+    }
+
+    function rebuildPairRowsFromControl(c) {
+      document.getElementById("pairRows").innerHTML = "";
+      const sel = c.selected_pairs || [];
+      const ps = c.pair_settings || {};
+      if (sel.length === 0) return;
+      sel.forEach(pair => {
+        const row = ps[pair] || {};
+        addPairRow({
+          pair,
+          candle_timeframe: row.candle_timeframe,
+          indicators: row.indicators,
+          checked: true,
+        });
+      });
+    }
+
+    async function loadPairs() {
+      try {
+        const r = await fetch("/api/pairs");
+        const j = await r.json();
+        pairCatalog = j.catalog || j.pairs || [];
+        maxPairs = j.max_select || 5;
+        document.getElementById("maxSel").textContent = String(maxPairs);
+        const empty = document.getElementById("pairEmpty");
+        empty.style.display = pairCatalog.length ? "none" : "block";
+      } catch (e) {
+        pairCatalog = [];
+        document.getElementById("pairEmpty").style.display = "block";
+      }
+    }
+
+    async function loadModels() {
+      try {
+        const r = await fetch("/api/models");
+        const j = await r.json();
+        modelCatalog = Array.isArray(j.models) ? j.models : [];
+      } catch (e) {
+        modelCatalog = [];
+      }
+      const dl = document.getElementById("modelPathList");
+      const merged = [...new Set([...(pathHistory.inference_model_paths || []), ...modelCatalog])];
+      dl.innerHTML = merged.map(m => `<option value="${m.replace(/"/g, "&quot;")}"></option>`).join("");
+    }
+
+    async function loadPathHistory() {
+      try {
+        const r = await fetch("/api/path-history");
+        const j = await r.json();
+        pathHistory = {
+          inference_model_paths: Array.isArray(j.inference_model_paths) ? j.inference_model_paths : [],
+          train_checkpoint_dirs: Array.isArray(j.train_checkpoint_dirs) ? j.train_checkpoint_dirs : [],
+        };
+      } catch (e) {
+        pathHistory = {
+          inference_model_paths: [],
+          train_checkpoint_dirs: [],
+        };
+      }
+      document.getElementById("trainCkptDirList").innerHTML =
+        (pathHistory.train_checkpoint_dirs || []).map(v => `<option value="${String(v).replace(/"/g, "&quot;")}"></option>`).join("");
+    }
+
+    function collectPairsPayload() {
+      const selected = [];
+      const pair_settings = {};
+      const seen = new Set();
+      document.querySelectorAll("#pairRows tr").forEach(tr => {
+        const cb = tr.querySelector(".pair-sel");
+        const name = getPairValue(tr);
+        if (!cb.checked || !name) return;
+        if (seen.has(name)) return;
+        seen.add(name);
+        selected.push(name);
+        const inds = [...tr.querySelectorAll(".pair-ind:checked")].map(x => x.dataset.ind);
+        pair_settings[name] = {
+          candle_timeframe: tr.querySelector(".candle-tf").value,
+          indicators: inds,
+        };
+      });
+      return { selected_pairs: selected, pair_settings };
+    }
+
+    async function loadControl() {
+      const r = await fetch("/api/control");
+      const c = await r.json();
+      document.getElementById("modelPath").value = c.rl_model_path || "";
+      document.getElementById("maxCandles").value = c.max_candles_publish ?? 200;
+      document.getElementById("maxLogs").value = c.max_log_lines ?? 300;
+      document.getElementById("decisionTf").value = c.decision_timeframe || c.step_timeframe || "5m";
+      document.getElementById("initialEquity").value = c.initial_equity ?? 10000;
+      document.getElementById("episodeMode").value = c.episode_mode === "loop" ? "loop" : "single";
+      document.getElementById("rewardRho").value = c.reward_decay_rho ?? 1;
+      syncRhoField();
+      rebuildPairRowsFromControl(c);
+    }
+
+    document.getElementById("pairRows").addEventListener("change", onPairCheck);
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".pair-combo")) {
+        clearTimeout(pairDropdownCloseTimer);
+        pairDropdownCloseTimer = setTimeout(closeAllPairDropdowns, 150);
+      }
+    });
+
+    document.getElementById("btnAddPair").onclick = () => addPairRow({});
+    document.getElementById("btnRefreshModels").onclick = () => loadModels();
+
+    function ensureChart() {
+      if (chart) return;
+      chart = LightweightCharts.createChart(chartEl, {
+        layout: {
+          background: { type: "solid", color: "#0d0f12" },
+          textColor: "#8b919a",
+        },
+        grid: { vertLines: { color: "#2a2f38" }, horzLines: { color: "#2a2f38" } },
+        rightPriceScale: { borderColor: "#2a2f38" },
+        timeScale: { borderColor: "#2a2f38", timeVisible: true, secondsVisible: false },
+      });
+      series = chart.addCandlestickSeries({
+        upColor: "#3fb950", downColor: "#f85149",
+        borderVisible: false, wickUpColor: "#3fb950", wickDownColor: "#f85149",
+      });
+      new ResizeObserver(() => {
+        chart.applyOptions({ width: chartEl.clientWidth, height: chartEl.clientHeight });
+      }).observe(document.getElementById("chart-wrap"));
+      chart.applyOptions({ width: chartEl.clientWidth, height: chartEl.clientHeight });
+    }
+
+    function ensureRsiChart() {
+      if (rsiChart) return;
+      rsiChart = LightweightCharts.createChart(rsiEl, {
+        height: 120,
+        layout: {
+          background: { type: "solid", color: "#0d0f12" },
+          textColor: "#8b919a",
+        },
+        grid: { vertLines: { color: "#2a2f38" }, horzLines: { color: "#2a2f38" } },
+        rightPriceScale: { borderColor: "#2a2f38" },
+        timeScale: { borderColor: "#2a2f38", timeVisible: true, secondsVisible: false },
+      });
+      rsiLine = rsiChart.addLineSeries({ color: "#22d3ee", lineWidth: 1 });
+      new ResizeObserver(() => {
+        rsiChart.applyOptions({ width: rsiEl.clientWidth, height: rsiEl.clientHeight });
+      }).observe(document.getElementById("rsi-wrap"));
+      rsiChart.applyOptions({ width: rsiEl.clientWidth, height: rsiEl.clientHeight });
+    }
+
+    function ensureAtrChart() {
+      if (atrChart) return;
+      atrChart = LightweightCharts.createChart(atrEl, {
+        height: 100,
+        layout: {
+          background: { type: "solid", color: "#0d0f12" },
+          textColor: "#8b919a",
+        },
+        grid: { vertLines: { color: "#2a2f38" }, horzLines: { color: "#2a2f38" } },
+        rightPriceScale: { borderColor: "#2a2f38" },
+        timeScale: { borderColor: "#2a2f38", timeVisible: true, secondsVisible: false },
+      });
+      atrLine = atrChart.addLineSeries({ color: "#fb923c", lineWidth: 1 });
+      new ResizeObserver(() => {
+        atrChart.applyOptions({ width: atrEl.clientWidth, height: atrEl.clientHeight });
+      }).observe(document.getElementById("atr-wrap"));
+      atrChart.applyOptions({ width: atrEl.clientWidth, height: atrEl.clientHeight });
+    }
+
+    function subscribeTimeSync() {
+      if (!chart || !chart.timeScale || chartTimeSyncSubscribed) return;
+      chartTimeSyncSubscribed = true;
+      try {
+        chart.timeScale().subscribeVisibleTimeRangeChange(() => {
+          try {
+            const r = chart.timeScale().getVisibleRange();
+            if (r && rsiChart) rsiChart.timeScale().setVisibleRange(r);
+            if (r && atrChart) atrChart.timeScale().setVisibleRange(r);
+          } catch (e2) { /* ignore */ }
+        });
+      } catch (e) { /* ignore */ }
+    }
+
+    function fmtMoney(n, cur) {
+      if (n == null || Number.isNaN(n)) return "—";
+      return Number(n).toFixed(2) + " " + (cur || "");
+    }
+
+    function clearChartData() {
+      if (series) series.setData([]);
+      if (sarLine) sarLine.setData([]);
+      if (emaLine) emaLine.setData([]);
+      if (rsiLine) rsiLine.setData([]);
+      if (atrLine) atrLine.setData([]);
+    }
+
+    function applyChartFromState(s) {
+      lastStateSnapshot = s;
+      const pending = s.pending_strategy === true;
+      const rp = s.rl_params || {};
+      const selected = (rp.selected_pairs || []).map(normalizePairKey).filter(Boolean);
+      if (chartViewIndex >= selected.length) chartViewIndex = Math.max(0, selected.length - 1);
+
+      const canShow = s.agent_enabled && selected.length > 0 && !pending;
+      chartNav.style.display = (canShow && selected.length > 1) ? "flex" : "none";
+
+      const viewKey = canShow ? selected[chartViewIndex] : "";
+      document.getElementById("chartPairLabel").textContent = viewKey || "—";
+
+      const cbpRaw = s.candles_by_pair || {};
+      const iobpRaw = s.indicator_overlays_by_pair || {};
+      const cbp = Object.fromEntries(Object.entries(cbpRaw).map(([k, v]) => [normalizePairKey(k), v]));
+      const iobp = Object.fromEntries(Object.entries(iobpRaw).map(([k, v]) => [normalizePairKey(k), v]));
+      const psNorm = Object.fromEntries(
+        Object.entries(rp.pair_settings || {}).map(([k, v]) => [normalizePairKey(k), v])
+      );
+      const psRow = psNorm[viewKey] || {};
+      const indWanted = new Set(Array.isArray(psRow.indicators) ? psRow.indicators : []);
+
+      const topChartPair = normalizePairKey(s.chart_pair || s.pair || "");
+      const fallbackCandles = (viewKey && topChartPair === viewKey && Array.isArray(s.candles)) ? s.candles : [];
+      const fallbackIo = (viewKey && topChartPair === viewKey && s.indicator_overlays && typeof s.indicator_overlays === "object")
+        ? s.indicator_overlays
+        : {};
+      let effectiveKey = viewKey;
+      let candles = (viewKey && cbp[viewKey]) ? cbp[viewKey] : fallbackCandles;
+      let ioRaw = (viewKey && iobp[viewKey]) ? iobp[viewKey] : fallbackIo;
+      if (canShow && (!candles || candles.length === 0)) {
+        const alt = selected.find(k => Array.isArray(cbp[k]) && cbp[k].length > 0);
+        if (alt) {
+          effectiveKey = alt;
+          chartViewIndex = selected.indexOf(alt);
+          candles = cbp[alt] || [];
+          ioRaw = iobp[alt] || {};
+          document.getElementById("chartPairLabel").textContent = alt + "（自动切换）";
+        }
+      }
+
+      if (!canShow || !candles.length) {
+        chartHint.style.display = "block";
+        if (!s.agent_enabled) {
+          chartHint.textContent = "请先启动 RL 代理；K 线仅在 RL 运行且已选交易对时显示。";
+        } else if (!selected.length) {
+          chartHint.textContent = "请在左侧选择交易对并保存参数。";
+        } else if (pending) {
+          chartHint.textContent = s.status_hint || "等待 Freqtrade + RlSarStrategy 推送 K 线…";
+        } else {
+          const avail = Object.keys(cbp);
+          const tip = avail.length ? ("可用键: " + avail.join(", ")) : "当前无任何可用K线键";
+          chartHint.textContent = "该品种暂未匹配到 K 线数据。 " + tip;
+        }
+        clearChartData();
+        document.getElementById("rsi-wrap").style.display = "none";
+        document.getElementById("atr-wrap").style.display = "none";
+        return;
+      }
+
+      chartHint.style.display = "none";
+      ensureChart();
+      subscribeTimeSync();
+      series.setData(candles.map(c => ({
+        time: c.time, open: c.open, high: c.high, low: c.low, close: c.close,
+      })));
+      chart.timeScale().fitContent();
+
+      // 优先以“回传到该标的的 overlays”为准绘制，避免配置键/格式差异导致误过滤
+      const useWantedFilter = indWanted.size > 0 && effectiveKey === viewKey;
+      const sarPts = ((!useWantedFilter || indWanted.has("sar")) && ioRaw.sar && ioRaw.sar.length) ? ioRaw.sar : [];
+      const emaPts = ((!useWantedFilter || indWanted.has("ema_20")) && ioRaw.ema_20 && ioRaw.ema_20.length) ? ioRaw.ema_20 : [];
+      const rsiPts = ((!useWantedFilter || indWanted.has("rsi_14")) && ioRaw.rsi_14 && ioRaw.rsi_14.length) ? ioRaw.rsi_14 : [];
+      const atrPts = ((!useWantedFilter || indWanted.has("atr_14")) && ioRaw.atr_14 && ioRaw.atr_14.length) ? ioRaw.atr_14 : [];
+
+      if (sarPts.length) {
+        if (!sarLine) sarLine = chart.addLineSeries({ color: "#a78bfa", lineWidth: 1 });
+        sarLine.setData(sarPts.map(p => ({ time: p.time, value: p.value })));
+      } else if (sarLine) sarLine.setData([]);
+
+      if (emaPts.length) {
+        if (!emaLine) emaLine = chart.addLineSeries({ color: "#fbbf24", lineWidth: 1 });
+        emaLine.setData(emaPts.map(p => ({ time: p.time, value: p.value })));
+      } else if (emaLine) emaLine.setData([]);
+
+      if (rsiPts.length) {
+        document.getElementById("rsi-wrap").style.display = "block";
+        ensureRsiChart();
+        rsiLine.setData(rsiPts.map(p => ({ time: p.time, value: p.value })));
+        rsiChart.timeScale().fitContent();
+      } else {
+        document.getElementById("rsi-wrap").style.display = "none";
+        if (rsiLine) rsiLine.setData([]);
+      }
+
+      if (atrPts.length) {
+        document.getElementById("atr-wrap").style.display = "block";
+        ensureAtrChart();
+        atrLine.setData(atrPts.map(p => ({ time: p.time, value: p.value })));
+        atrChart.timeScale().fitContent();
+      } else {
+        document.getElementById("atr-wrap").style.display = "none";
+        if (atrLine) atrLine.setData([]);
+      }
+    }
+
+    function renderState(s) {
+      if (!s) {
+        pill.textContent = "无数据";
+        pill.className = "status-pill status-off";
+        updated.textContent = "";
+        return;
+      }
+      const pending = s.pending_strategy === true;
+
+      pill.textContent = s.agent_enabled ? "RL 运行中" : "RL 已暂停";
+      pill.className = "status-pill " + (s.agent_enabled ? "status-on" : "status-off");
+      if (pending) {
+        updated.textContent = "已读控制台 · 等待策略写回";
+      } else {
+        updated.textContent = s.updated_at ? "更新 · " + s.updated_at : "";
+      }
+
+      const w = s.wallet || {};
+      const cur = w.stake_currency || "USDT";
+      const rp = s.rl_params || {};
+      const modeLabel = rp.episode_mode === "loop" ? "循环" : "单次";
+      const rhoDisp = rp.reward_decay_active ? Number(rp.reward_decay_rho).toFixed(4) : "—";
+      const selStr = (rp.selected_pairs && rp.selected_pairs.length)
+        ? rp.selected_pairs.join(", ") : "（未限定）";
+      document.getElementById("metrics").innerHTML = `
+        <div class="metric"><div class="k">总权益</div><div class="v">${fmtMoney(w.total, cur)}</div></div>
+        <div class="metric"><div class="k">可用</div><div class="v">${fmtMoney(w.free, cur)}</div></div>
+        <div class="metric"><div class="k">占用</div><div class="v">${fmtMoney(w.used, cur)}</div></div>
+        <div class="metric"><div class="k">开仓占用</div><div class="v">${fmtMoney(s.open_stake_total, cur)}</div></div>
+        <div class="metric"><div class="k">模型</div><div class="v" style="font-size:0.75rem">${s.model_loaded ? "已加载" : "未加载"}</div></div>
+        <div class="metric"><div class="k">决策间隔</div><div class="v" style="font-size:0.75rem">${rp.decision_timeframe || rp.step_timeframe || "—"}</div></div>
+        <div class="metric"><div class="k">已选品种</div><div class="v" style="font-size:0.65rem">${selStr}</div></div>
+        <div class="metric"><div class="k">初始权益</div><div class="v">${rp.initial_equity != null ? Number(rp.initial_equity).toFixed(0) : "—"}</div></div>
+        <div class="metric"><div class="k">模式</div><div class="v" style="font-size:0.8rem">${modeLabel}</div></div>
+        <div class="metric"><div class="k">ρ</div><div class="v" style="font-size:0.85rem">${rhoDisp}</div></div>
+      `;
+
+      const ol = s.observation_layer || {};
+      const obsEl = document.getElementById("obsBox");
+      const stageMap = {
+        chart_refreshed: "阶段：图表已刷新，等待观测计算",
+        observation_ready: "阶段：观测已就绪",
+        waiting_decision_tick: "阶段：等待决策节拍",
+        filtered_out: "阶段：该标的不在已选范围",
+      };
+      const stageTxt = ol.stage ? (stageMap[ol.stage] || (`阶段：${ol.stage}`)) : "";
+      const bpMap = {
+        initial_observation_only: "启动预热：首轮仅观察，不执行动作",
+        action_eligible: "动作阶段：下一轮起允许执行动作",
+      };
+      const bpTxt = ol.bootstrap_phase ? (bpMap[ol.bootstrap_phase] || (`Bootstrap: ${ol.bootstrap_phase}`)) : "";
+      if (pending && !(ol.shape && ol.shape[0] > 0)) {
+        obsEl.innerHTML = `<span class="empty">${stageTxt ? (stageTxt + "<br/>") : ""}${bpTxt ? (bpTxt + "<br/>") : ""}${s.status_hint || "等待 RlSarStrategy 推送观测矩阵。"}</span>`;
+      } else if (ol.skipped) {
+        obsEl.innerHTML = `<span class="empty">${stageTxt ? (stageTxt + "<br/>") : ""}${bpTxt ? (bpTxt + "<br/>") : ""}当前 K 线品种：${ol.pair || "—"} — ${ol.reason || "跳过观测矩阵"}</span>`;
+      } else if (ol.shape && ol.shape[0] > 0) {
+        const preview = (ol.last_row || []).slice(0, 8).map(x => Number(x).toFixed(3));
+        const fn = (ol.feature_names || []).slice(0, 6).join(", ");
+        const cw = ol.chart_window || {};
+        const idbg = ol.indicator_debug || {};
+        const dbgTxt = (Array.isArray(idbg.selected_indicators) && idbg.selected_indicators.length)
+          ? `指标投递检查：选中 [${idbg.selected_indicators.join(", ")}]；图表序列 [${(idbg.overlay_keys || []).join(", ") || "无"}]；观测列 [${(idbg.present_feature_cols || []).join(", ") || "无"}]${(idbg.missing_feature_cols || []).length ? ("；缺失列 [" + idbg.missing_feature_cols.join(", ") + "]") : ""}<br/>`
+          : "";
+        const cwTxt = (cw.requested_n != null)
+          ? `推送 K 线滑动窗口：<strong>${cw.actual_n ?? "—"}</strong> / <strong>${cw.requested_n}</strong> 根（每步与图表、指标同步刷新）<br/>`
+          : "";
+        obsEl.innerHTML = `${stageTxt ? (`<span class="sub">${stageTxt}</span><br/>`) : ""}${bpTxt ? (`<span class="sub">${bpTxt}</span><br/>`) : ""}${cwTxt}${dbgTxt}品种 <strong>${ol.pair || "—"}</strong> · 观测窗口 ${ol.window} · 形状 [${ol.shape.join(", ")}]<br/>
+          特征（前列）: ${fn}${(ol.feature_names || []).length > 6 ? "…" : ""}<br/>
+          末行 z-score 预览: [${preview.join(", ")}${(ol.last_row || []).length > 8 ? "…" : ""}]<br/>
+          <span class="sub">${ol.note || ""}</span>`;
+      } else {
+        obsEl.textContent = "尚无观测矩阵";
+      }
+
+      const la = s.last_action || {};
+      document.getElementById("actionBox").innerHTML =
+        `<strong>${la.label || "—"}</strong><br/><span class="sub">${la.detail || ""}</span>`;
+
+      const pos = s.positions || [];
+      const posBox = document.getElementById("posBox");
+      if (!pos.length) {
+        posBox.innerHTML = '<p class="empty">无持仓</p>';
+      } else {
+        posBox.innerHTML = `<table><thead><tr><th>品种</th><th>方向</th><th>保证金</th><th>开仓价</th><th>杠杆</th></tr></thead><tbody>` +
+          pos.map(p => `<tr><td>${p.pair}</td><td>${p.side}</td><td>${fmtMoney(p.stake, cur)}</td><td>${p.open_rate}</td><td>${p.leverage}x</td></tr>`).join("") +
+          `</tbody></table>`;
+      }
+
+      document.getElementById("logs").textContent = (s.logs || []).map(l => `[${l.ts || ""}] ${l.msg || ""}`).join("\n");
+
+      const rp2 = s.rl_params || {};
+      const sel2 = rp2.selected_pairs || [];
+      if (sel2.length && chartViewIndex >= sel2.length) chartViewIndex = 0;
+      applyChartFromState(s);
+    }
+
+    document.getElementById("chartPrev").addEventListener("click", () => {
+      const s = lastStateSnapshot;
+      if (!s) return;
+      const sel = (s.rl_params || {}).selected_pairs || [];
+      if (sel.length < 2) return;
+      chartViewIndex = (chartViewIndex - 1 + sel.length) % sel.length;
+      applyChartFromState(s);
+    });
+    document.getElementById("chartNext").addEventListener("click", () => {
+      const s = lastStateSnapshot;
+      if (!s) return;
+      const sel = (s.rl_params || {}).selected_pairs || [];
+      if (sel.length < 2) return;
+      chartViewIndex = (chartViewIndex + 1) % sel.length;
+      applyChartFromState(s);
+    });
+
+    async function refresh() {
+      try {
+        const r = await fetch("/api/state");
+        renderState(await r.json());
+      } catch (e) {
+        pill.textContent = "请求失败";
+        pill.className = "status-pill status-off";
+      }
+    }
+
+    async function postControl(body) {
+      const r = await fetch("/api/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!r.ok) {
+        let msg = "保存失败 (" + r.status + ")";
+        try {
+          const d = await r.json();
+          if (d.detail != null) {
+            msg = typeof d.detail === "string" ? d.detail : JSON.stringify(d.detail);
+          }
+        } catch (e) {
+          try {
+            const t = await r.text();
+            if (t) msg = t;
+          } catch (e2) {}
+        }
+        alert(msg);
+        return;
+      }
+      await loadPairs();
+      await loadControl();
+      await refresh();
+    }
+
+    function renderTrainStatus(s) {
+      const el = document.getElementById("trainStatusText");
+      if (!s) {
+        el.textContent = "训练状态：未知";
+        document.getElementById("trainLogs").textContent = "";
+        return;
+      }
+      const running = !!s.running;
+      const pid = s.pid != null ? ` PID=${s.pid}` : "";
+      const cfg = s.config_path ? ` | 生成配置: ${s.config_path}` : "";
+      const modeMap = { historical: "历史预训练", live: "实盘增量训练" };
+      const mode = s.train_mode ? ` | 模式: ${modeMap[s.train_mode] || s.train_mode}` : "";
+      const ckpt = s.checkpoint_dir ? ` | 保存: ${s.checkpoint_dir}` : "";
+      const code = s.exit_code != null ? ` | 退出码: ${s.exit_code}` : "";
+      el.textContent = `训练状态：${running ? "运行中" : "未运行"}${pid}${mode}${ckpt}${cfg}${code}`;
+      document.getElementById("trainLogs").textContent = (s.log_tail || []).join("\n");
+    }
+
+    async function loadTrainStatus() {
+      try {
+        const r = await fetch("/api/train/status");
+        renderTrainStatus(await r.json());
+      } catch (e) {
+        renderTrainStatus(null);
+      }
+    }
+
+    async function startTrain(trainMode) {
+      const ckptDir = document.getElementById("trainCkptDir").value.trim();
+      const resume = document.getElementById("trainResumePath").value.trim();
+      const ctrl = buildControlPayloadOrAlert();
+      if (!ctrl) return;
+      const r = await fetch("/api/train/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          control_snapshot: ctrl,
+          train_mode: trainMode || "historical",
+          train_checkpoint_dir: ckptDir,
+          resume_checkpoint: resume,
+        }),
+      });
+      if (!r.ok) {
+        let msg = "启动训练失败";
+        try {
+          const d = await r.json();
+          if (d.detail != null) msg = typeof d.detail === "string" ? d.detail : JSON.stringify(d.detail);
+        } catch (e) {}
+        alert(msg);
+        return;
+      }
+      renderTrainStatus(await r.json());
+      await loadPathHistory();
+      await loadModels();
+    }
+
+    async function stopTrain() {
+      const r = await fetch("/api/train/stop", { method: "POST" });
+      if (!r.ok) {
+        alert("停止训练失败");
+        return;
+      }
+      renderTrainStatus(await r.json());
+    }
+
+    function buildControlPayloadOrAlert() {
+      const eq = parseFloat(document.getElementById("initialEquity").value);
+      const rho = parseFloat(document.getElementById("rewardRho").value);
+      if (!Number.isFinite(eq) || eq <= 0) {
+        alert("初始权益须为大于 0 的数字");
+        return null;
+      }
+      if (document.getElementById("episodeMode").value === "loop" && (!Number.isFinite(rho) || rho <= 0)) {
+        alert("循环模式下 ρ 须为大于 0 的数字");
+        return null;
+      }
+      const rows = document.querySelectorAll("#pairRows tr");
+      const names = [];
+      for (const tr of rows) {
+        const v = getPairValue(tr);
+        if (tr.querySelector(".pair-sel").checked) {
+          if (!v) {
+            alert("已勾选的交易对须选择具体品种");
+            return null;
+          }
+          if (names.includes(v)) {
+            alert("交易对不能重复: " + v);
+            return null;
+          }
+          names.push(v);
+        }
+      }
+      const pp = collectPairsPayload();
+      return {
+        rl_model_path: document.getElementById("modelPath").value.trim(),
+        max_candles_publish: parseInt(document.getElementById("maxCandles").value, 10),
+        max_log_lines: parseInt(document.getElementById("maxLogs").value, 10),
+        decision_timeframe: document.getElementById("decisionTf").value.trim(),
+        initial_equity: eq,
+        episode_mode: document.getElementById("episodeMode").value,
+        reward_decay_rho: Number.isFinite(rho) ? rho : 1,
+        selected_pairs: pp.selected_pairs,
+        pair_settings: pp.pair_settings,
+      };
+    }
+
+    document.getElementById("btnSave").onclick = () => {
+      const p = buildControlPayloadOrAlert();
+      if (!p) return;
+      postControl(p);
+    };
+
+    document.getElementById("btnStart").onclick = () => {
+      const p = buildControlPayloadOrAlert();
+      if (!p) return;
+      const n = (p.selected_pairs || []).length;
+      if (n === 0) {
+        if (!confirm("当前未勾选任何交易对：K 线将不会显示。建议先添加行、勾选品种后再启动。仍要仅开启 RL 开关吗？")) {
+          return;
+        }
+      }
+      postControl({ ...p, agent_enabled: true });
+    };
+    document.getElementById("btnStop").onclick = () => postControl({ agent_enabled: false });
+    document.getElementById("btnTrainStartHist").onclick = () => startTrain("historical");
+    document.getElementById("btnTrainStartLive").onclick = () => startTrain("live");
+    document.getElementById("btnTrainStop").onclick = () => stopTrain();
+    document.getElementById("btnTrainRefresh").onclick = () => loadTrainStatus();
+    document.getElementById("episodeMode").addEventListener("change", syncRhoField);
+
+    (async () => {
+      await loadPathHistory();
+      await loadModels();
+      await loadPairs();
+      await loadControl();
+      await refresh();
+      await loadTrainStatus();
+      setInterval(refresh, 2500);
+      setInterval(loadTrainStatus, 3000);
+    })();
+  </script>
+</body>
+</html>
