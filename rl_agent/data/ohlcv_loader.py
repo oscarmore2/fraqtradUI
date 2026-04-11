@@ -22,7 +22,10 @@ def load_futures_feather(path: Path) -> pd.DataFrame:
     missing = set(cols) - set(df.columns)
     if missing:
         raise ValueError(f"{path} 缺少列: {missing}")
-    df = df[cols].copy()
+    take = list(cols)
+    if "buy_volume" in df.columns:
+        take.append("buy_volume")
+    df = df[take].copy()
     if not pd.api.types.is_datetime64_any_dtype(df["date"]):
         df["date"] = pd.to_datetime(df["date"], utc=True)
     for c in ("open", "high", "low", "close", "volume"):

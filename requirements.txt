@@ -1,6 +1,16 @@
 # VN-Freq：本地 Freqtrade 2026.2（Python >= 3.11）
 # 安装后可用 `freqtrade` 命令；依赖以 pyproject.toml 为准。
 -e ./freqtrade-2026.2
-# Starlette 1.x 移除 FastAPI.add_event_handler，与当前 Freqtrade ApiServer 的启动钩子不兼容
-starlette>=0.40,<1
-fastapi>=0.115,<0.135
+
+# -----------------------------------------------------------------------------
+# 测试（pytest；pandas / numpy 由上方 freqtrade 的 pyproject 依赖自动安装）
+#
+# 勿用未装依赖的裸系统 python3。建议在 Conda 环境中安装，例如:
+#   conda activate vn_freq
+#   pip install -r requirements.txt
+#   pip install -r rl_agent/requirements-rl.txt   # 训练/RL 栈；已含 pytest，可不重复装
+#
+# 运行仓库测试:
+#   cd <仓库根> && PYTHONPATH=. python -m pytest tests/ -q
+# -----------------------------------------------------------------------------
+pytest>=8,<9

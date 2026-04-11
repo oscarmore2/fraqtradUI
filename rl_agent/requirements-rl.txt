@@ -1,10 +1,35 @@
-# RL 训练依赖（在 conda 环境 vn_freq 中安装：conda activate vn_freq && pip install -r rl_agent/requirements-rl.txt）
-# 勿与根目录 requirements.txt 合并，以免与 Starlette 钉选冲突。
+# =============================================================================
+# VN-Freq 单环境依赖（交易 + RL 控制台 + 网页训练 + 策略内 PPO 推理）
+# =============================================================================
+#
+# 与根目录 requirements.txt 配合使用，安装顺序（在已激活的同一 Conda 环境中）：
+#
+#   pip install -r requirements.txt
+#   pip install -r rl_agent/requirements-rl.txt
+#
+# 说明：
+# - 第一行安装 editable freqtrade 2026.2，已钉选 fastapi / numpy 2.x 等；第二行补 RL 与控制台栈。
+# - pytest 同时写在根目录 requirements.txt（仅跑测试时先装根目录即可）；此处保留便于只装 RL 栈也能 pytest。
+# - 请勿把本文件与根 requirements 合并成一个 pip 命令，以免 editable 与约束解析顺序异常。
+# - stable-baselines3>=2.7 需要 torch>=2.3；需 **arm64 原生 Python**（Apple Silicon）或 Linux。
+#   Intel macOS 上 PyPI 常无 torch>=2.3，请换机器或自行解决 PyTorch 安装。
+#
+# =============================================================================
+# 与 Freqtrade 2026.2 API Server 一致（不要随意升级，避免 rpc 启动失败）
+# =============================================================================
+fastapi==0.129.0
+uvicorn[standard]==0.40.0
+
+# =============================================================================
+# Gymnasium + Stable-Baselines3（训练与 RlSarStrategy 内 load）
+# =============================================================================
 gymnasium>=1.2,<2
 numpy>=2.0,<3
 pandas>=2.1,<3
 pyarrow>=14,<22
 pyyaml>=6,<7
-torch>=2.1,<3
+torch>=2.3,<3
 stable-baselines3>=2.7.1,<3
+tqdm>=4.66,<5
+rich>=13,<15
 pytest>=8,<9

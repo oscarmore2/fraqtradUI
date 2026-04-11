@@ -9,14 +9,25 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 logger = logging.getLogger(__name__)
 
-KNOWN_INDICATOR_IDS: tuple[str, ...] = ("rsi_14", "ema_20", "atr_14", "sar")
+try:
+    from rl_agent.indicators.catalog import RL_INDICATOR_IDS as KNOWN_INDICATOR_IDS
+except ImportError:
+    KNOWN_INDICATOR_IDS: tuple[str, ...] = (
+        "rsi_14",
+        "ema_20",
+        "atr_14",
+        "sar",
+    )
 MAX_SELECTED_PAIRS = 5
 
 # 控制台候选（与 pair_whitelist 合并去重后供下拉；实际交易仍以白名单为准）
@@ -93,10 +104,12 @@ DEFAULT_CONTROL: dict[str, Any] = {
     "rl_model_path": "",
     "max_candles_publish": 200,
     "max_log_lines": 300,
-    # 决策步长：每隔该周期观察盘面并决定 action（与 Freqtrade 主策略周期应对齐）
-    "decision_timeframe": "5m",
+    # 决策步长：须严格短于下方 K 线周期；与 RlSarStrategy.timeframe / freqtrade config.timeframe 一致（细周期）
+    "decision_timeframe": "1m",
     # 兼容旧版控制台字段，与 decision_timeframe 同步
-    "step_timeframe": "5m",
+    "step_timeframe": "1m",
+    # 图表与特征用的主 K 线周期（粗于决策）；每品种可在 pair_settings 覆盖 candle_timeframe
+    "candle_timeframe": "5m",
     "initial_equity": 10_000.0,
     "episode_mode": "single",
     "reward_decay_rho": 1.0,
@@ -104,7 +117,164 @@ DEFAULT_CONTROL: dict[str, Any] = {
     "selected_pairs": [],
     # { "PAIR": { "candle_timeframe": "5m", "indicators": ["rsi_14", ...] } }
     "pair_settings": {},
+    # 与训练 env 对齐：时间编码 + 买卖量代理（需在 YAML 中同步打开并重训）
+    "include_clock_features": False,
+    "include_flow_volume_features": False,
+    "obs_normalization": "zscore",
+    # 观测矩阵历史 K 线根数（与 train.config.yaml env.window 同步；实盘 RlSarStrategy 读取）
+    "observation_window": 64,
+    # 训练/环境与数据主配置（相对仓库根目录）；网页加载与保存均读写此文件
+    "train_config_path": "user_data/rl_dashboard/train.config.yaml",
+    # 可选：相对仓库根或绝对路径；RlSarStrategy 在每次有效观测决策节拍追加一行 JSONL（审计/后续微调用，不含完整 obs）
+    "rl_finetune_log_path": "",
 }
+
+# control.json 键 -> train.config.yaml env 键（双向同步）
+CONTROL_ENV_OVERLAP_KEYS: tuple[tuple[str, str], ...] = (
+    ("initial_equity", "initial_equity"),
+    ("episode_mode", "episode_mode"),
+    ("reward_decay_rho", "reward_decay_rho"),
+    ("include_clock_features", "include_clock_features"),
+    ("include_flow_volume_features", "include_flow_volume_features"),
+    ("obs_normalization", "obs_normalization"),
+    ("observation_window", "window"),
+)
+
+DEFAULT_TRAIN_CONFIG_RELPATH = str(
+    DEFAULT_CONTROL.get("train_config_path") or "user_data/rl_dashboard/train.config.yaml"
+)
+
+
+def train_config_absolute_path(config: dict, project_root: Path) -> Path:
+    c = merged_control_disk(config)
+    rel = str(c.get("train_config_path") or DEFAULT_TRAIN_CONFIG_RELPATH).strip()
+    p = Path(rel)
+    return p.resolve() if p.is_absolute() else (project_root / rel).resolve()
+
+
+def ensure_train_config_file(
+    config: dict, project_root: Path, example_yaml: Path
+) -> Path:
+    """若默认训练 YAML 不存在则从示例复制，并用当前 control 覆写 env 重叠字段。"""
+    dest = train_config_absolute_path(config, project_root)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    created = False
+    if not dest.is_file() and example_yaml.is_file():
+        shutil.copy(example_yaml, dest)
+        created = True
+    if created:
+        sync_control_to_train_yaml(config, project_root)
+    return dest
+
+
+def load_train_yaml_raw(config: dict, project_root: Path) -> dict[str, Any]:
+    path = train_config_absolute_path(config, project_root)
+    if not path.is_file():
+        return {}
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as e:
+        logger.warning("读取训练配置 YAML 失败 %s: %s", path, e)
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def write_train_yaml_raw(config: dict, project_root: Path, raw: dict[str, Any]) -> Path:
+    path = train_config_absolute_path(config, project_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        yaml.safe_dump(raw, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    return path
+
+
+def train_env_to_control_updates(env: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for ck, ek in CONTROL_ENV_OVERLAP_KEYS:
+        if ek in env:
+            out[ck] = env[ek]
+    return out
+
+
+def apply_control_to_train_env(control: dict[str, Any], env: dict[str, Any]) -> None:
+    for ck, ek in CONTROL_ENV_OVERLAP_KEYS:
+        if ck in control:
+            env[ek] = control[ck]
+
+
+def sync_control_to_train_yaml(config: dict, project_root: Path) -> None:
+    path = train_config_absolute_path(config, project_root)
+    if not path.is_file():
+        return
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    env = raw.setdefault("env", {})
+    if not isinstance(env, dict):
+        env = {}
+        raw["env"] = env
+    ctrl = merged_control_disk(config)
+    apply_control_to_train_env(ctrl, env)
+    data = raw.setdefault("data", {})
+    if not isinstance(data, dict):
+        data = {}
+        raw["data"] = data
+    dec = str(ctrl.get("decision_timeframe") or "").strip()
+    can = str(ctrl.get("candle_timeframe") or "").strip()
+    if dec:
+        data["decision_timeframe"] = dec
+        data["timeframe"] = dec
+    if can:
+        data["candle_timeframe"] = can
+    elif dec and "candle_timeframe" not in data:
+        data["candle_timeframe"] = dec
+    path.write_text(
+        yaml.safe_dump(raw, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+
+
+def merged_control_for_api(config: dict, project_root: Path) -> dict[str, Any]:
+    """
+    网页 GET 用：在 control.json 之上叠加 train.config.yaml 的 env 与 data.timeframe，
+    使 UI 展示与磁盘 YAML 一致（Freqtrade 策略仍只读 merge_control 写回的 control.json）。
+    """
+    c = dict(merged_control_disk(config))
+    raw = load_train_yaml_raw(config, project_root)
+    env = raw.get("env") if isinstance(raw.get("env"), dict) else {}
+    for k, v in train_env_to_control_updates(env).items():
+        c[k] = v
+    data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+    dec = str(data.get("decision_timeframe") or data.get("timeframe") or "").strip()
+    can = str(data.get("candle_timeframe") or "").strip()
+    if dec:
+        c["decision_timeframe"] = dec
+        c["step_timeframe"] = dec
+    if can:
+        c["candle_timeframe"] = can
+    return c
+
+
+def updates_from_train_yaml_for_control(
+    raw: dict[str, Any], train_config_path_rel: str
+) -> dict[str, Any]:
+    """保存 YAML 后写回 control.json 的字段（含路径与决策周期）。"""
+    u: dict[str, Any] = {"train_config_path": train_config_path_rel}
+    env = raw.get("env") if isinstance(raw.get("env"), dict) else {}
+    u.update(train_env_to_control_updates(env))
+    data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+    dec = str(data.get("decision_timeframe") or data.get("timeframe") or "").strip()
+    can = str(data.get("candle_timeframe") or "").strip()
+    if dec:
+        u["decision_timeframe"] = dec
+        u["step_timeframe"] = dec
+    if can:
+        u["candle_timeframe"] = can
+    return u
 
 
 def _utc_now_iso() -> str:
@@ -186,6 +356,8 @@ def merged_control_disk(config: dict) -> dict[str, Any]:
     c["selected_pairs"] = [str(x) for x in c["selected_pairs"]][:MAX_SELECTED_PAIRS]
     if not isinstance(c.get("pair_settings"), dict):
         c["pair_settings"] = {}
+    if not str(c.get("candle_timeframe") or "").strip():
+        c["candle_timeframe"] = "5m"
     return c
 
 
@@ -194,6 +366,25 @@ def ensure_default_control(config: dict) -> None:
     if p.is_file():
         return
     write_json_atomic(p, dict(DEFAULT_CONTROL))
+
+
+def append_rl_finetune_log_line(
+    config: dict, project_root: Path, record: dict[str, Any]
+) -> None:
+    """若 control 中 rl_finetune_log_path 非空，将一条 JSON 写入该文件（追加）。"""
+    c = merged_control_disk(config)
+    rel = str(c.get("rl_finetune_log_path") or "").strip()
+    if not rel:
+        return
+    p = Path(rel)
+    if not p.is_absolute():
+        p = project_root / p
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as e:
+        logger.warning("写入 rl_finetune_log_path 失败 %s: %s", p, e)
 
 
 def merge_control(config: dict, updates: dict[str, Any]) -> dict[str, Any]:
@@ -205,6 +396,44 @@ def merge_control(config: dict, updates: dict[str, Any]) -> dict[str, Any]:
     ]
     write_json_atomic(control_path(config), cur)
     return merged_control_disk(config)
+
+
+def validate_decision_shorter_than_candle(control: dict[str, Any]) -> None:
+    """
+    决策周期须严格短于各已选品种的 K 线周期（及全局 candle_timeframe）。
+    使用与控制台一致的秒数解析（timeframe_to_seconds）。
+    """
+    dec = str(control.get("decision_timeframe") or control.get("step_timeframe") or "").strip()
+    if not dec:
+        return
+    dsec = timeframe_to_seconds(dec, 60)
+    default_candle = str(control.get("candle_timeframe") or "").strip() or "5m"
+    sel = control.get("selected_pairs") or []
+    if not isinstance(sel, list):
+        return
+    ps = control.get("pair_settings") or {}
+    if not isinstance(ps, dict):
+        ps = {}
+    for p in sel:
+        pk = str(p).strip()
+        if not pk:
+            continue
+        c_tf = default_candle
+        row = ps.get(pk)
+        if isinstance(row, dict):
+            c_tf = str(row.get("candle_timeframe") or "").strip() or c_tf
+        csec = timeframe_to_seconds(c_tf, 300)
+        if dsec > csec:
+            raise ValueError(
+                f"决策周期不能长于 K 线周期：当前 decision={dec!r}、"
+                f"品种 {pk!r} 的 candle_timeframe={c_tf!r}"
+            )
+        return
+    csec = timeframe_to_seconds(default_candle, 300)
+    if dsec > csec:
+        raise ValueError(
+            f"决策周期不能长于全局 candle_timeframe={default_candle!r}，当前 decision={dec!r}"
+        )
 
 
 def validate_pair_settings(
@@ -222,11 +451,10 @@ def validate_pair_settings(
         if not isinstance(v, dict):
             continue
         tf = str(v.get("candle_timeframe") or "").strip() or "5m"
-        inds = v.get("indicators") or []
-        if not isinstance(inds, list):
-            inds = []
-        inds = [str(x) for x in inds if str(x) in KNOWN_INDICATOR_IDS]
-        out[pk] = {"candle_timeframe": tf, "indicators": inds}
+        out[pk] = {
+            "candle_timeframe": tf,
+            "indicators": [str(x) for x in KNOWN_INDICATOR_IDS],
+        }
     return out
 
 
@@ -312,6 +540,11 @@ def indicator_overlays_from_tail(tail_df: Any) -> dict[str, list[dict[str, Any]]
         ("rl__ema_20", "ema_20"),
         ("rl__rsi_14", "rsi_14"),
         ("rl__atr_14", "atr_14"),
+        ("rl__macd", "macd"),
+        ("rl__macd_hist", "macd_hist"),
+        ("rl__bb_upper_20", "bb_upper"),
+        ("rl__bb_lower_20", "bb_lower"),
+        ("rl__bb_mid_20", "bb_mid"),
     )
     out: dict[str, list[dict[str, Any]]] = {}
     for col, key in mapping:
@@ -383,7 +616,7 @@ def hydrate_state_from_local_history(config: dict, control: dict[str, Any]) -> b
     for pair in selected:
         row = pset.get(pair) if isinstance(pset.get(pair), dict) else {}
         tf = str(row.get("candle_timeframe") or control.get("decision_timeframe") or "5m")
-        inds = [x for x in (row.get("indicators") or []) if str(x) in KNOWN_INDICATOR_IDS]
+        inds = [str(x) for x in KNOWN_INDICATOR_IDS]
         feather = _find_local_candle_file(config, pair, tf)
         if feather is None:
             continue
@@ -456,15 +689,31 @@ def rl_params_from_control(c: dict[str, Any]) -> dict[str, Any]:
     ps = c.get("pair_settings") or {}
     if not isinstance(ps, dict):
         ps = {}
+    on = str(c.get("obs_normalization") or "zscore").strip().lower()
+    if on not in ("zscore", "minmax"):
+        on = "zscore"
+    try:
+        ow = int(c.get("observation_window"))
+    except (TypeError, ValueError):
+        ow = int(DEFAULT_CONTROL["observation_window"])
+    ow = max(20, min(ow, 512))
+    candle_tf = str(c.get("candle_timeframe") or "").strip() or str(
+        DEFAULT_CONTROL.get("candle_timeframe") or "5m"
+    )
     return {
         "decision_timeframe": decision_tf,
         "step_timeframe": legacy_tf,
+        "candle_timeframe": candle_tf,
         "initial_equity": eq,
         "episode_mode": mode,
         "reward_decay_rho": rho,
         "reward_decay_active": mode == "loop",
         "selected_pairs": [str(x) for x in sel][:MAX_SELECTED_PAIRS],
         "pair_settings": ps,
+        "include_clock_features": bool(c.get("include_clock_features")),
+        "include_flow_volume_features": bool(c.get("include_flow_volume_features")),
+        "obs_normalization": on,
+        "observation_window": ow,
     }
 
 

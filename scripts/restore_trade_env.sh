@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# 修复交易环境 vn_freq：
-# - 卸载不应放在交易环境里的 RL 训练包
-# - 恢复 freqtrade + numpy(2.x) 兼容状态
+# 单环境下「纠偏」Freqtrade / FastAPI / numpy，不卸载 SB3（与 RL 共用同一环境）。
 #
 # 用法:
 #   bash scripts/restore_trade_env.sh
-# 可选环境变量:
-#   VN_FREQ_TRADE_ENV=vn_freq
+# 可选:
+#   VN_FREQ_CONDA_ENV=vn_freq
 
 set -euo pipefail
 
@@ -21,19 +19,15 @@ if ! load_conda_if_needed; then
   exit 1
 fi
 
-TRADE_ENV="${VN_FREQ_TRADE_ENV:-vn_freq}"
+ENV_NAME="${VN_FREQ_CONDA_ENV:-vn_freq}"
 
-echo "== 修复交易环境 ${TRADE_ENV} =="
-echo "[1/3] 卸载 RL 训练相关包（忽略不存在项）"
-conda run -n "${TRADE_ENV}" python -m pip uninstall -y \
-  stable-baselines3 sb3-contrib gymnasium shimmy \
-  torch torchvision torchaudio tensorboard || true
+echo "== 纠偏 ${ENV_NAME}（保留 RL 包）=="
+conda run -n "${ENV_NAME}" python -m pip install --upgrade --upgrade-strategy only-if-needed \
+  "numpy>=2,<3" \
+  "freqtrade==2026.2" \
+  "fastapi==0.129.0" \
+  "uvicorn[standard]==0.40.0"
 
-echo "[2/3] 恢复 freqtrade 依赖约束"
-conda run -n "${TRADE_ENV}" python -m pip install --upgrade --upgrade-strategy only-if-needed \
-  "numpy>=2,<3" "freqtrade==2026.2"
+conda run -n "${ENV_NAME}" python -c "import numpy, freqtrade, fastapi; assert int(numpy.__version__.split('.')[0]) >= 2; print('ok numpy=', numpy.__version__, 'fastapi=', fastapi.__version__)"
 
-echo "[3/3] 验证"
-conda run -n "${TRADE_ENV}" python -c "import numpy; import freqtrade; assert int(numpy.__version__.split('.')[0]) >= 2; print('ok numpy=', numpy.__version__)"
-
-echo "完成：交易环境已恢复。"
+echo "完成。若 RL 导入异常可再执行: pip install -r rl_agent/requirements-rl.txt"

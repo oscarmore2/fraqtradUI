@@ -1,33 +1,70 @@
 data:
   datadir: user_data/data
-  exchange: binance
+  exchange: OKX
+  decision_timeframe: 5m
+  candle_timeframe: 5m
+  observation_step: null
+  use_synthetic: false
+  synthetic_bars: 1000
+  timeframe: 5m
   pairs:
   - BTC/USDT:USDT
-  - DOGE/USDT:USDT
-  timeframe: 5m
-  use_synthetic: false
-  synthetic_bars: 800
 env:
-  window: 64
+  window: 256
   initial_equity: 10000.0
   stake_fraction: 0.1
-  leverage_min: 1.0
-  leverage_max: 10.0
+  leverage_min: 1
+  leverage_max: 10
   leverage_bins: 5
-  maker_fee_bps: 2.0
-  taker_fee_bps: 5.0
+  maker_fee_bps: 2
+  taker_fee_bps: 5
+  slippage_bps: 0
   episode_mode: loop
   reward_decay_rho: 0.95
   reward_type: equity_delta
-  reward_clip: null
+  reward_clip: 1
+  reward_running_norm: false
+  reward_norm_ema_alpha: 0
+  reward_norm_eps: 0
+  reward_norm_reset_each_episode: false
+  reward_drawdown_penalty_coef: 0
+  reward_position_carry_bps: 0
+  reward_win_time_efficiency_coef: 0
+  reward_loss_fast_penalty_coef: 0
+  reward_risk_mode: pnl_minus_drawdown
+  risk_lambda_dd: 1
+  risk_lambda_bear_multiplier: 1.5
+  bear_regime_lookback: 20
+  bear_regime_log_return_threshold: 0
+  regime_reference_pair_index: 0
+  sortino_window: 20
+  diff_sharpe_ema_alpha: 0.05
+  bull_hold_reward_bps: 0
+  bear_hold_long_penalty_bps: 0
+  bear_close_long_bonus: 0
+  reward_trade_close_only: false
+  reward_basis: equity_step
+  take_profit_pct: null
+  stop_loss_pct: null
+  reward_take_profit_bonus: 0
+  reward_stop_loss_penalty: 0
   max_episode_steps: null
   include_indicators: true
+  include_clock_features: true
+  include_flow_volume_features: true
+  obs_normalization: minmax
   random_start: true
   execution_model: level_a
   limit_offset_bins: 5
   order_ttl_bars: 3
+  mtf_timeframes:
+  - 1m
+  - 15m
+  - 1h
 training:
   algorithm: PPO
+  epochs: 3
+  timesteps_per_epoch: null
   total_timesteps: 50000
   learning_rate: 0.0003
   n_steps: 2048
@@ -36,5 +73,9 @@ training:
   checkpoint_dir: rl_agent/training/checkpoints
   save_freq: 10000
   vec_normalize: false
+  vec_normalize_clip_reward: 0
+  loss_log_path: null
+  loss_log_append: false
+  loss_log_max_points: null
   resume_path: null
   run_mode: historical_pretrain

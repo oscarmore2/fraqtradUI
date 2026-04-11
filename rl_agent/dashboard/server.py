@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -44,14 +45,24 @@ def build_app(user_data_dir: Path) -> FastAPI:
 
     cfg = {"user_data_dir": user_data_dir.resolve()}
     rd.ensure_default_control(cfg)
+    project_root = user_data_dir.resolve().parent
+    example_train = project_root / "rl_agent" / "training" / "config.example.yaml"
+    try:
+        rd.ensure_train_config_file(cfg, project_root, example_train)
+    except OSError as e:
+        logger.warning("初始化 train.config.yaml 失败: %s", e)
 
     static_dir = Path(__file__).resolve().parent / "static"
     if not static_dir.is_dir():
         raise RuntimeError(f"静态目录缺失: {static_dir}")
 
     app = FastAPI(title="VN-Freq RL Console", version="1.0")
-    project_root = user_data_dir.resolve().parent
-    train_python = str(os.environ.get("VN_FREQ_RL_TRAIN_PYTHON") or "python3").strip() or "python3"
+    train_python = (
+        str(os.environ.get("VN_FREQ_RL_TRAIN_PYTHON") or "").strip()
+        or sys.executable
+        or "python3"
+    )
+    train_python = train_python.strip() or "python3"
     train_state: dict[str, object] = {
         "proc": None,
         "started_at": None,
@@ -60,6 +71,7 @@ def build_app(user_data_dir: Path) -> FastAPI:
         "checkpoint_dir": "",
     }
     train_log_path = user_data_dir / "rl_dashboard" / "train.log"
+    train_losses_path = user_data_dir / "rl_dashboard" / "train_losses.json"
     path_history_path = user_data_dir / "rl_dashboard" / "path_history.json"
 
     def _utc_now_iso() -> str:
@@ -68,8 +80,12 @@ def build_app(user_data_dir: Path) -> FastAPI:
     def _resolve_train_config(path_raw: str | None) -> Path:
         s = str(path_raw or "").strip()
         if not s:
-            p = project_root / "rl_agent" / "training" / "config.example.yaml"
-            return p
+            c = rd.merged_control_disk(cfg)
+            rel = str(c.get("train_config_path") or "").strip()
+            if rel:
+                p = Path(rel).expanduser()
+                return p.resolve() if p.is_absolute() else (project_root / p).resolve()
+            return project_root / "rl_agent" / "training" / "config.example.yaml"
         p = Path(s).expanduser()
         if p.is_absolute():
             return p
@@ -133,7 +149,9 @@ def build_app(user_data_dir: Path) -> FastAPI:
                     "datadir": "user_data/data",
                     "exchange": "binance",
                     "pairs": [],
-                    "timeframe": "5m",
+                    "decision_timeframe": "1m",
+                    "candle_timeframe": "5m",
+                    "timeframe": "1m",
                     "use_synthetic": False,
                     "synthetic_bars": 800,
                 },
@@ -156,9 +174,13 @@ def build_app(user_data_dir: Path) -> FastAPI:
                     "execution_model": "level_a",
                     "limit_offset_bins": 5,
                     "order_ttl_bars": 3,
+                    "include_clock_features": False,
+                    "include_flow_volume_features": False,
                 },
                 "training": {
                     "algorithm": "PPO",
+                    "epochs": 1,
+                    "timesteps_per_epoch": None,
                     "total_timesteps": 50000,
                     "learning_rate": 0.0003,
                     "n_steps": 2048,
@@ -194,25 +216,43 @@ def build_app(user_data_dir: Path) -> FastAPI:
                     tfp = str(row.get("candle_timeframe") or "").strip()
                     if tfp:
                         tf_by_pair[p] = tfp
-        # 训练仅支持单一 timeframe；对混合 K 线设置按“多数决”选择，并过滤到同周期标的
+        candle_default = str(c.get("candle_timeframe") or "").strip() or "5m"
+        # 训练仅支持单一 K 线（特征）周期；对混合 candle_timeframe 按多数决过滤标的
         tf_counts: dict[str, int] = {}
         for p in pairs:
-            t = tf_by_pair.get(p) or str(c.get("decision_timeframe") or "").strip() or "5m"
+            t = tf_by_pair.get(p) or candle_default
             tf_counts[t] = tf_counts.get(t, 0) + 1
-        chosen_tf = max(tf_counts.items(), key=lambda x: x[1])[0] if tf_counts else "5m"
+        chosen_candle = max(tf_counts.items(), key=lambda x: x[1])[0] if tf_counts else candle_default
         train_pairs = [
             p for p in pairs
-            if (tf_by_pair.get(p) or str(c.get("decision_timeframe") or "").strip() or "5m") == chosen_tf
+            if (tf_by_pair.get(p) or candle_default) == chosen_candle
         ]
         if not train_pairs:
             train_pairs = pairs
         if pairs and len(train_pairs) < len(pairs):
             notes.append(
-                f"检测到混合K线周期，训练使用 {chosen_tf}，仅保留同周期标的: {', '.join(train_pairs)}"
+                f"检测到混合 K 线周期，训练使用 candle_timeframe={chosen_candle}，"
+                f"仅保留同周期标的: {', '.join(train_pairs)}"
             )
         if train_pairs:
             data["pairs"] = train_pairs
-        data["timeframe"] = chosen_tf
+        decision_tf = str(c.get("decision_timeframe") or "").strip() or "1m"
+        from rl_agent.data.timeframe_minutes import timeframe_to_minutes as _tfm
+
+        dmin = _tfm(decision_tf)
+        cmin = _tfm(chosen_candle)
+        if dmin > cmin:
+            notes.append(
+                f"决策周期长于 K 线周期：decision={decision_tf} candle={chosen_candle}，"
+                "train_ppo 将无法加载双周期数据。"
+            )
+        data["decision_timeframe"] = decision_tf
+        data["candle_timeframe"] = chosen_candle
+        data["timeframe"] = decision_tf
+        if decision_tf != chosen_candle:
+            env_cfg["candle_timeframe"] = chosen_candle
+        else:
+            env_cfg.pop("candle_timeframe", None)
         if c.get("initial_equity") is not None:
             try:
                 env_cfg["initial_equity"] = float(c.get("initial_equity"))
@@ -226,14 +266,22 @@ def build_app(user_data_dir: Path) -> FastAPI:
                 env_cfg["reward_decay_rho"] = float(c.get("reward_decay_rho"))
             except (TypeError, ValueError):
                 pass
-        # 若页面至少勾了一个指标，则训练打开指标特征。
-        has_any_indicator = False
-        if isinstance(ps, dict):
-            for _, row in ps.items():
-                if isinstance(row, dict) and isinstance(row.get("indicators"), list) and row.get("indicators"):
-                    has_any_indicator = True
-                    break
-        env_cfg["include_indicators"] = bool(has_any_indicator or env_cfg.get("include_indicators", True))
+        for obs_k in ("include_clock_features", "include_flow_volume_features"):
+            if obs_k in c:
+                env_cfg[obs_k] = bool(c.get(obs_k))
+        env_cfg["include_indicators"] = True
+        on = str(c.get("obs_normalization") or "").strip().lower()
+        if on in ("zscore", "minmax"):
+            env_cfg["obs_normalization"] = on
+        if c.get("observation_window") is not None:
+            try:
+                ow = int(c.get("observation_window"))
+                if 20 <= ow <= 512:
+                    env_cfg["window"] = ow
+            except (TypeError, ValueError):
+                pass
+        if not env_cfg.get("mtf_timeframes"):
+            env_cfg["mtf_timeframes"] = ["1m", "15m", "1h"]
         tr = raw.setdefault("training", {})
         if not isinstance(tr, dict):
             tr = {}
@@ -290,19 +338,37 @@ def build_app(user_data_dir: Path) -> FastAPI:
             return [], {"use_synthetic": True}
         datadir = project_root / str(data.get("datadir", "user_data/data"))
         exchange = str(data.get("exchange", "binance")).strip() or "binance"
-        timeframe = str(data.get("timeframe", "5m")).strip() or "5m"
+        decision_tf = str(
+            data.get("decision_timeframe") or data.get("timeframe") or "5m"
+        ).strip() or "5m"
+        candle_tf = str(
+            data.get("candle_timeframe") or data.get("timeframe") or "5m"
+        ).strip() or "5m"
+        from rl_agent.data.timeframe_minutes import timeframe_to_minutes as _tfm
+
+        _dmin, _cmin = _tfm(decision_tf), _tfm(candle_tf)
+        if candle_tf != decision_tf and _dmin < _cmin:
+            timeframes = [decision_tf]
+        else:
+            timeframes = sorted({decision_tf, candle_tf})
         pairs = data.get("pairs") if isinstance(data.get("pairs"), list) else []
         miss: list[str] = []
         for p in [str(x).strip() for x in pairs if str(x).strip()]:
-            fname = f"{_pair_to_filename(p)}-{timeframe}-futures.feather"
-            path = datadir / exchange / "futures" / fname
-            if not path.is_file():
+            lacking = False
+            for tf in timeframes:
+                fname = f"{_pair_to_filename(p)}-{tf}-futures.feather"
+                path = datadir / exchange / "futures" / fname
+                if not path.is_file():
+                    lacking = True
+                    break
+            if lacking:
                 miss.append(p)
         return miss, {
             "use_synthetic": False,
             "datadir": str(datadir),
             "exchange": exchange,
-            "timeframe": timeframe,
+            "timeframe": decision_tf,
+            "timeframes": timeframes,
             "pairs": [str(x).strip() for x in pairs if str(x).strip()],
         }
 
@@ -317,14 +383,18 @@ def build_app(user_data_dir: Path) -> FastAPI:
         cfg_file = user_data_dir / "config.json"
         if not cfg_file.is_file():
             raise RuntimeError(f"无法自动下载：未找到 freqtrade 配置 {cfg_file}")
-        tf = str(data_info.get("timeframe") or "5m")
+        tfs = data_info.get("timeframes")
+        if isinstance(tfs, list) and tfs:
+            tf_args = [str(x).strip() for x in tfs if str(x).strip()]
+        else:
+            tf_args = [str(data_info.get("timeframe") or "5m")]
         cmd = [
             "freqtrade",
             "download-data",
             "--config",
             str(cfg_file),
             "--timeframes",
-            tf,
+            *tf_args,
             "--pairs",
             *missing_pairs,
             "--trading-mode",
@@ -349,8 +419,9 @@ def build_app(user_data_dir: Path) -> FastAPI:
             train_python,
             "-c",
             (
-                "import stable_baselines3, gymnasium, yaml, numpy as np; "
+                "import stable_baselines3, gymnasium, yaml, numpy as np, torch, pandas, pyarrow, tqdm, rich; "
                 "assert int(np.__version__.split('.')[0]) >= 2; "
+                "assert int(torch.__version__.split('.')[0]) >= 2; "
                 "print('deps_ok')"
             ),
         ]
@@ -376,9 +447,6 @@ def build_app(user_data_dir: Path) -> FastAPI:
             "only-if-needed",
             "-r",
             str(req),
-            "numpy>=2,<3",
-            "gymnasium>=1.2,<2",
-            "stable-baselines3>=2.7.1,<3",
         ]
         logf.write("auto_install_deps=true\n")
         logf.write("auto_install_cmd=" + " ".join(install_cmd) + "\n")
@@ -426,7 +494,7 @@ def build_app(user_data_dir: Path) -> FastAPI:
 
     @app.get("/api/state")
     def api_state() -> JSONResponse:
-        control = rd.merged_control_disk(cfg)
+        control = rd.merged_control_for_api(cfg, project_root)
         data = rd.read_json(rd.state_path(cfg))
         if not data:
             rp = rd.rl_params_from_control(control)
@@ -547,6 +615,39 @@ def build_app(user_data_dir: Path) -> FastAPI:
     def api_train_status() -> JSONResponse:
         return JSONResponse(_train_status())
 
+    @app.get("/api/train/losses")
+    def api_train_losses() -> JSONResponse:
+        data: dict[str, object] = {
+            "path": str(train_losses_path),
+            "schema_version": 1,
+            "updated_at": None,
+            "points": [],
+            "metric_keys": [],
+        }
+        if train_losses_path.is_file():
+            try:
+                raw = json.loads(train_losses_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                raw = None
+            if isinstance(raw, dict):
+                data["schema_version"] = int(raw.get("schema_version") or 1)
+                if raw.get("updated_at") is not None:
+                    data["updated_at"] = raw.get("updated_at")
+                pts = raw.get("points")
+                if isinstance(pts, list):
+                    data["points"] = pts
+        key_set: set[str] = set()
+        for row in data["points"]:
+            if not isinstance(row, dict):
+                continue
+            for k, v in row.items():
+                if k in ("timestep", "epoch"):
+                    continue
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    key_set.add(str(k))
+        data["metric_keys"] = sorted(key_set)
+        return JSONResponse(data)
+
     @app.post("/api/train/start")
     async def api_train_start(request: Request) -> JSONResponse:
         try:
@@ -558,7 +659,9 @@ def build_app(user_data_dir: Path) -> FastAPI:
         st = _train_status()
         if st["running"]:
             raise HTTPException(status_code=409, detail="训练任务已在运行")
-        cfg_path = _resolve_train_config(body.get("config_path"))
+        cfg_path = _resolve_train_config(
+            body.get("config_path") or body.get("train_config_path")
+        )
         cfg_path_for_load: Path | None = cfg_path if cfg_path.is_file() else None
         train_mode = str(body.get("train_mode") or "historical").strip().lower()
         if train_mode not in ("historical", "live"):
@@ -650,9 +753,35 @@ def build_app(user_data_dir: Path) -> FastAPI:
             pass
         return JSONResponse(_train_status())
 
+    @app.post("/api/train/logs/clear")
+    def api_train_logs_clear() -> JSONResponse:
+        st = _train_status()
+        if st.get("running"):
+            raise HTTPException(status_code=409, detail="训练运行中，停止后才能清空日志")
+        try:
+            train_log_path.parent.mkdir(parents=True, exist_ok=True)
+            train_log_path.write_text("", encoding="utf-8")
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=f"清空日志失败: {e}") from e
+        return JSONResponse(_train_status())
+
+    @app.post("/api/runtime/logs/clear")
+    def api_runtime_logs_clear() -> JSONResponse:
+        """清空策略写回的运行日志（state.json 中的 logs 列表）。"""
+        sp = rd.state_path(cfg)
+        data = rd.read_json(sp)
+        if not isinstance(data, dict):
+            data = {}
+        data["logs"] = []
+        try:
+            rd.write_json_atomic(sp, data)
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=f"清空运行日志失败: {e}") from e
+        return JSONResponse({"ok": True})
+
     @app.get("/api/control")
     def api_control_get() -> JSONResponse:
-        return JSONResponse(rd.merged_control_disk(cfg))
+        return JSONResponse(rd.merged_control_for_api(cfg, project_root))
 
     @app.post("/api/control")
     async def api_control_post(request: Request) -> JSONResponse:
@@ -694,6 +823,48 @@ def build_app(user_data_dir: Path) -> FastAPI:
                     status_code=400, detail="max_log_lines 须在 50–2000 之间"
                 )
 
+        if "include_clock_features" in body:
+            updates["include_clock_features"] = _coerce_bool(
+                body["include_clock_features"]
+            )
+        if "include_flow_volume_features" in body:
+            updates["include_flow_volume_features"] = _coerce_bool(
+                body["include_flow_volume_features"]
+            )
+        if "obs_normalization" in body:
+            on = str(body["obs_normalization"] or "").strip().lower()
+            if on not in ("zscore", "minmax"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="obs_normalization 须为 zscore 或 minmax",
+                ) from None
+            updates["obs_normalization"] = on
+
+        if "observation_window" in body:
+            try:
+                ow = int(body["observation_window"])
+            except (TypeError, ValueError):
+                raise HTTPException(
+                    status_code=400,
+                    detail="observation_window 须为整数",
+                ) from None
+            if ow < 20 or ow > 512:
+                raise HTTPException(
+                    status_code=400,
+                    detail="observation_window 须在 20–512 之间",
+                ) from None
+            updates["observation_window"] = ow
+
+        if "train_config_path" in body:
+            tp = str(body["train_config_path"] or "").strip()
+            if tp:
+                if ".." in tp.replace("\\", "/"):
+                    raise HTTPException(
+                        status_code=400, detail="train_config_path 非法",
+                    )
+                updates["train_config_path"] = tp
+                _push_history("train_config_paths", tp)
+
         if "decision_timeframe" in body:
             tf = str(body["decision_timeframe"] or "").strip()
             if not tf:
@@ -710,6 +881,14 @@ def build_app(user_data_dir: Path) -> FastAPI:
                 ) from None
             updates["decision_timeframe"] = tf
             updates["step_timeframe"] = tf
+
+        if "candle_timeframe" in body:
+            ctf = str(body["candle_timeframe"] or "").strip()
+            if not ctf:
+                raise HTTPException(
+                    status_code=400, detail="candle_timeframe 不能为空"
+                ) from None
+            updates["candle_timeframe"] = ctf
 
         if "selected_pairs" in body:
             sp = body["selected_pairs"]
@@ -796,13 +975,83 @@ def build_app(user_data_dir: Path) -> FastAPI:
                 )
             updates["reward_decay_rho"] = rho
 
+        preview = {**rd.merged_control_disk(cfg), **updates}
+        try:
+            rd.validate_decision_shorter_than_candle(preview)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
         merged = rd.merge_control(cfg, updates)
+        try:
+            rd.sync_control_to_train_yaml(cfg, project_root)
+        except OSError as e:
+            logger.warning("同步 control -> train.config.yaml 失败: %s", e)
         if bool(merged.get("agent_enabled")) and updates.get("agent_enabled") is True:
             try:
                 rd.hydrate_state_from_local_history(cfg, merged)
             except Exception as e:
                 logger.warning("启动后立即补历史K线失败: %s", e)
-        return JSONResponse(merged)
+        return JSONResponse(rd.merged_control_for_api(cfg, project_root))
+
+    @app.get("/api/train-config")
+    def api_train_config_get() -> JSONResponse:
+        path = rd.train_config_absolute_path(cfg, project_root)
+        if not path.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail=f"训练配置不存在: {path}",
+            )
+        raw = rd.load_train_yaml_raw(cfg, project_root)
+        c = rd.merged_control_disk(cfg)
+        rel = str(c.get("train_config_path") or rd.DEFAULT_TRAIN_CONFIG_RELPATH)
+        return JSONResponse(
+            {
+                "train_config_path": rel,
+                "data": raw.get("data") if isinstance(raw.get("data"), dict) else {},
+                "env": raw.get("env") if isinstance(raw.get("env"), dict) else {},
+                "training": raw.get("training")
+                if isinstance(raw.get("training"), dict)
+                else {},
+            }
+        )
+
+    @app.post("/api/train-config")
+    async def api_train_config_post(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=400, detail="JSON 无效") from None
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="请求体须为 JSON 对象")
+
+        path_rel = str(body.get("train_config_path") or "").strip()
+        if path_rel:
+            if ".." in path_rel.replace("\\", "/"):
+                raise HTTPException(
+                    status_code=400, detail="train_config_path 非法",
+                )
+            rd.merge_control(cfg, {"train_config_path": path_rel})
+            _push_history("train_config_paths", path_rel)
+
+        raw_existing = rd.load_train_yaml_raw(cfg, project_root)
+        raw: dict = {**raw_existing} if raw_existing else {}
+        if isinstance(body.get("data"), dict):
+            raw["data"] = body["data"]
+        if isinstance(body.get("env"), dict):
+            raw["env"] = body["env"]
+        if isinstance(body.get("training"), dict):
+            raw["training"] = body["training"]
+        rd.write_train_yaml_raw(cfg, project_root, raw)
+        c_disk = rd.merged_control_disk(cfg)
+        rel_out = str(c_disk.get("train_config_path") or rd.DEFAULT_TRAIN_CONFIG_RELPATH)
+        rd.merge_control(cfg, rd.updates_from_train_yaml_for_control(raw, rel_out))
+        _push_history("train_config_paths", rel_out)
+        return JSONResponse(
+            {
+                "ok": True,
+                "train_config_path": rel_out,
+                "control": rd.merged_control_for_api(cfg, project_root),
+            }
+        )
 
     @app.get("/")
     def index() -> FileResponse:

@@ -1,3 +1,4 @@
-# RL 控制台 Web（FastAPI）；与 requirements-rl.txt 独立，按需安装
-fastapi>=0.109,<1
-uvicorn[standard]>=0.27,<1
+# 已并入 rl_agent/requirements-rl.txt（单环境与 Freqtrade 共用）。
+# 安装控制台 + 训练依赖请执行：
+#   pip install -r rl_agent/requirements-rl.txt
+-r requirements-rl.txt

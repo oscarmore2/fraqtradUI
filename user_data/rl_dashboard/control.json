@@ -1,39 +1,43 @@
 {
   "agent_enabled": false,
-  "rl_model_path": "rl_agent/training/checkpoints/model.zip",
+  "rl_model_path": "rl_agent/training/checkpoints/ppo_futures_final.zip",
   "max_candles_publish": 500,
   "max_log_lines": 2000,
-  "decision_timeframe": "1m",
-  "step_timeframe": "1m",
-  "initial_equity": 10000.0,
+  "decision_timeframe": "5m",
+  "step_timeframe": "5m",
+  "candle_timeframe": "5m",
+  "initial_equity": 10000,
   "episode_mode": "loop",
   "reward_decay_rho": 0.95,
   "selected_pairs": [
-    "BTC/USDT:USDT",
-    "DOGE/USDT:USDT",
-    "ETH/USDT:USDT"
+    "BTC/USDT:USDT"
   ],
   "pair_settings": {
     "BTC/USDT:USDT": {
       "candle_timeframe": "5m",
       "indicators": [
         "rsi_14",
-        "sar"
-      ]
-    },
-    "DOGE/USDT:USDT": {
-      "candle_timeframe": "5m",
-      "indicators": [
-        "rsi_14",
-        "sar"
-      ]
-    },
-    "ETH/USDT:USDT": {
-      "candle_timeframe": "1m",
-      "indicators": [
-        "rsi_14",
-        "sar"
+        "ema_20",
+        "ema_50",
+        "atr_14",
+        "sar",
+        "macd",
+        "bollinger",
+        "volatility",
+        "volume_z",
+        "obv",
+        "stoch",
+        "cci",
+        "williams_r",
+        "mfi",
+        "crypto_extras"
       ]
     }
-  }
+  },
+  "include_clock_features": true,
+  "include_flow_volume_features": true,
+  "obs_normalization": "minmax",
+  "observation_window": 256,
+  "train_config_path": "user_data/rl_dashboard/train.config.yaml",
+  "rl_finetune_log_path": ""
 }

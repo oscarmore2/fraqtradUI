@@ -1,7 +1,7 @@
 """
 RL 策略骨架：可从 checkpoint 加载 Stable-Baselines3 模型（若已安装 rl_agent 依赖）。
 
-与 user_data/rl_dashboard/ 控制台联动：交易对多选、决策步长与每品种 K 线周期、指标勾选、观测层矩阵。
+与 user_data/rl_dashboard/ 控制台联动：交易对多选、决策步长与每品种 K 线周期、全量指标与观测层矩阵。
 完整「观测构造 = 训练时一致」与下单映射见 docs/RL_AGENT_MODULE_PLAN.md（M5/M7）。
 """
 
@@ -10,31 +10,40 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+import pandas as pd
 from pandas import DataFrame
 
-from freqtrade.strategy import IStrategy
+from freqtrade.exchange import timeframe_to_minutes
+from freqtrade.strategy import IStrategy, merge_informative_pair
 
 from rl_dashboard import (
     RlDashboardConnector,
+    append_rl_finetune_log_line,
     chart_frame_n,
     indicator_overlays_from_tail,
     slice_chart_tail,
     timeframe_to_seconds,
 )
+from rl_agent.data.indicators import rsi as rsi_fn
+
 from rl_indicators import (
     KNOWN_INDICATOR_IDS,
     apply_indicators,
     build_observation_matrix,
     indicator_feature_columns,
+    mtf_rl_column_names,
 )
 
 
 class RlSarStrategy(IStrategy):
     INTERFACE_VERSION = 3
     can_short = True
-    timeframe = "5m"
+    # 主周期 = 决策周期（须为较细粒度）；图表/特征用 K 线周期来自 informative 合并后的列
+    timeframe = "1m"
     process_only_new_candles = True
-    startup_candle_count = 64
+    # Freqtrade 预热根数，须 ≥ 控制台 observation_window；观测实际窗口由 control.json 决定
+    startup_candle_count = 512
 
     # 可在 config 的 strategy_parameters 中覆盖
     rl_model_path: str = ""
@@ -48,28 +57,94 @@ class RlSarStrategy(IStrategy):
         self._dash = RlDashboardConnector(config)
         self._prev_agent_enabled: bool | None = None
         self._last_loaded_model_path: str | None = None
-        self._last_model_attempt_key: str | None = None
+        # 与 control.json 里 rl_model_path 原始字符串对齐，仅在其变化时重新加载
+        self._last_control_model_path: str | None = None
+        # 避免对同一「不存在路径」每根 K 线刷屏
+        self._last_missing_log_key: str | None = None
         self._decision_anchor_ts: int | None = None
         self._decision_cycle_ts: int | None = None
         self._bootstrap_observation_done: bool = False
         self._last_observation_ts: int | None = None
 
+    def informative_pairs(self):
+        """为 MTF 合并加载更高周期 K 线（Freqtrade 禁止将更快周期 merge 进更慢主周期）。"""
+        dp = getattr(self, "dp", None)
+        if dp is None:
+            return []
+        pairs = dp.current_whitelist()
+        base_m = timeframe_to_minutes(self.timeframe)
+        out: list[tuple[str, str]] = []
+        for tf in ("5m", "15m", "30m", "1h", "4h", "1d"):
+            try:
+                inf_m = timeframe_to_minutes(tf)
+            except ValueError:
+                continue
+            if inf_m <= base_m:
+                continue
+            for p in pairs:
+                out.append((p, tf))
+        return out
+
     def bot_start(self, **kwargs) -> None:
         extra = self.config.get("strategy_parameters") or {}
         path = extra.get("rl_model_path") or self.rl_model_path
-        self._try_load_model(self._dash.effective_model_path(path))
+        eff = self._dash.effective_model_path(path)
+        self._last_control_model_path = eff
+        self._try_load_model(eff)
         self._dash.log("RlSarStrategy 已启动（RL 控制台：见 rl_agent/README）")
+
+    def _repo_root(self) -> Path:
+        ud = Path(str(self.config.get("user_data_dir") or "user_data")).resolve()
+        return ud.parent
+
+    def _maybe_append_finetune_log(
+        self,
+        metadata: dict,
+        obs_layer: dict[str, Any],
+        model_path_disp: str,
+    ) -> None:
+        if obs_layer.get("skipped") or obs_layer.get("stage") != "observation_ready":
+            return
+        try:
+            from datetime import UTC, datetime
+
+            pair = str(metadata.get("pair") or obs_layer.get("pair") or "")
+            c = self._dash.read_control()
+            record = {
+                "ts": datetime.now(UTC).replace(microsecond=0).isoformat().replace(
+                    "+00:00", "Z"
+                ),
+                "pair": pair,
+                "decision_timeframe": c.get("decision_timeframe"),
+                "candle_timeframe": obs_layer.get("candle_timeframe"),
+                "obs_shape": obs_layer.get("shape"),
+                "bootstrap_phase": obs_layer.get("bootstrap_phase"),
+                "model_path": model_path_disp,
+            }
+            append_rl_finetune_log_line(
+                self._dash._path_cfg,
+                self._repo_root(),
+                record,
+            )
+        except Exception:
+            pass
 
     def _resolve_model_path(self, path: str) -> Path:
         p = Path(path).expanduser()
         if p.is_absolute():
             return p
         user_data = Path(str(self.config.get("user_data_dir") or "user_data")).expanduser()
+        try:
+            repo_via_strategy = Path(__file__).resolve().parent.parent.parent
+        except NameError:
+            repo_via_strategy = None
         candidates = [
             Path.cwd() / p,
             user_data / p,
             user_data.parent / p,
         ]
+        if repo_via_strategy is not None:
+            candidates.append(repo_via_strategy / p)
         for c in candidates:
             if c.is_file():
                 return c
@@ -77,36 +152,53 @@ class RlSarStrategy(IStrategy):
         return (user_data.parent / p).resolve()
 
     def _try_load_model(self, path: str) -> None:
-        self._rl_model = None
-        self._last_loaded_model_path = None
         if not path:
-            self._last_model_attempt_key = None
+            self._rl_model = None
+            self._last_loaded_model_path = None
+            self._last_missing_log_key = None
             return
         p = self._resolve_model_path(path)
-        attempt_key = str(p)
-        if self._last_model_attempt_key == attempt_key:
-            return
-        self._last_model_attempt_key = attempt_key
+        try:
+            resolved = str(p.resolve()) if p.is_file() else str(p)
+        except OSError:
+            resolved = str(p)
+
         if not p.is_file():
-            self._dash.log(f"模型文件不存在: {p}")
+            self._rl_model = None
+            self._last_loaded_model_path = None
+            if self._last_missing_log_key != resolved:
+                self._last_missing_log_key = resolved
+                self._dash.log(f"模型文件不存在: {p}")
             return
+
+        self._last_missing_log_key = None
+        if self._rl_model is not None and self._last_loaded_model_path == resolved:
+            return
+
         try:
             from stable_baselines3 import PPO
 
             self._rl_model = PPO.load(str(p))
-            self._last_loaded_model_path = str(p)
-            self._last_model_attempt_key = str(p)
+            self._last_loaded_model_path = resolved
             self._dash.log(f"已加载 PPO: {p}")
         except ImportError:
-            self._dash.log("未安装 stable_baselines3，跳过加载模型")
+            self._rl_model = None
+            self._last_loaded_model_path = None
+            self._dash.log(
+                "未安装 stable_baselines3，无法加载模型。"
+                " 推理需在交易环境 vn_freq 中安装与训练兼容的 SB3（见 rl_agent/requirements-rl.txt 或 pip install stable-baselines3）。"
+            )
         except Exception as e:
+            self._rl_model = None
+            self._last_loaded_model_path = None
             self._dash.log(f"加载模型失败: {e}")
 
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         extra = self.config.get("strategy_parameters") or {}
         cfg_default = extra.get("rl_model_path") or self.rl_model_path
         eff_path = self._dash.effective_model_path(str(cfg_default or ""))
-        if eff_path != (self._last_loaded_model_path or ""):
+        if eff_path != self._last_control_model_path:
+            self._last_control_model_path = eff_path
             self._try_load_model(eff_path)
 
         en = self._dash.agent_enabled()
@@ -131,7 +223,7 @@ class RlSarStrategy(IStrategy):
         pset = (c.get("pair_settings") or {}).get(pair, {})
         if not isinstance(pset, dict):
             pset = {}
-        inds = [x for x in pset.get("indicators", []) if x in KNOWN_INDICATOR_IDS]
+        inds = list(KNOWN_INDICATOR_IDS)
 
         # 决策步长作为观察/刷新 loop 的节拍；同一周期内所有交易对都可更新。
         cur_ts = None
@@ -139,10 +231,14 @@ class RlSarStrategy(IStrategy):
             t = dataframe.iloc[-1]["date"]
             if hasattr(t, "timestamp"):
                 cur_ts = int(t.timestamp())
-        base_tf = str(self.timeframe or "5m")
-        base_sec = timeframe_to_seconds(base_tf, 300)
+        base_tf = str(self.timeframe or "1m")
+        base_sec = timeframe_to_seconds(base_tf, 60)
         dec_sec_raw = timeframe_to_seconds(c.get("decision_timeframe"), base_sec)
-        dec_sec = max(base_sec, dec_sec_raw)
+        dec_sec = max(1, int(dec_sec_raw))
+        if dec_sec > base_sec:
+            self._dash.log(
+                "提示: decision_timeframe 不应长于策略主周期（RlSarStrategy.timeframe / freqtrade 主 K 线）。"
+            )
         decision_due = False
         decision_reason = ""
         if cur_ts is None:
@@ -191,7 +287,60 @@ class RlSarStrategy(IStrategy):
             }
         else:
             # 1) 先刷新数据并准备图表窗口（K线/指标）
-            df_rl = apply_indicators(dataframe.copy(), inds)
+            candle_tf = str(
+                pset.get("candle_timeframe") or c.get("candle_timeframe") or "5m"
+            )
+            df_work = dataframe.copy()
+            if self.dp and pair:
+                for tf in ("5m", "15m", "30m", "1h", "4h", "1d"):
+                    try:
+                        inf_m = timeframe_to_minutes(tf)
+                    except ValueError:
+                        continue
+                    if inf_m <= timeframe_to_minutes(self.timeframe):
+                        continue
+                    try:
+                        inf_df = self.dp.get_pair_dataframe(pair=pair, timeframe=tf)
+                    except Exception:
+                        inf_df = None
+                    if inf_df is not None and len(inf_df) > 0:
+                        df_work = merge_informative_pair(
+                            df_work, inf_df, self.timeframe, tf, ffill=True
+                        )
+            for x in ("open", "high", "low", "close", "volume"):
+                col = f"{x}_{candle_tf}"
+                if col in df_work.columns:
+                    df_work[x] = df_work[col]
+            df_rl = apply_indicators(df_work, inds)
+            for tf in ("1m", "15m", "1h"):
+                rsi_c = f"rl__mtf_{tf}_rsi_14"
+                lr_c = f"rl__mtf_{tf}_logret_1"
+                if f"close_{tf}" in df_rl.columns:
+                    cser = pd.to_numeric(df_rl[f"close_{tf}"], errors="coerce").astype(
+                        np.float64
+                    ).ffill()
+                elif tf == base_tf:
+                    cser = pd.to_numeric(df_rl["close"], errors="coerce").astype(
+                        np.float64
+                    ).ffill()
+                else:
+                    df_rl[rsi_c] = 0.0
+                    df_rl[lr_c] = 0.0
+                    continue
+                df_rl[rsi_c] = rsi_fn(cser, 14).fillna(0.0)
+                lr = np.log(cser / cser.shift(1).replace(0, np.nan) + 1e-12)
+                df_rl[lr_c] = lr.fillna(0.0)
+            inc_flow = bool(c.get("include_flow_volume_features"))
+            inc_clk = bool(c.get("include_clock_features"))
+            if inc_flow:
+                try:
+                    from rl_agent.observation.clock_flow import (
+                        add_flow_volume_proxy_single_pair_df,
+                    )
+
+                    df_rl = add_flow_volume_proxy_single_pair_df(df_rl)
+                except ImportError:
+                    pass
             max_c_raw = c.get("max_candles_publish")
             tw_chart = slice_chart_tail(df_rl, max_c_raw)
             overlays = (
@@ -201,7 +350,6 @@ class RlSarStrategy(IStrategy):
             )
             cw_req = chart_frame_n(max_c_raw)
             cw_act = len(tw_chart) if tw_chart is not None else 0
-            candle_tf = str(pset.get("candle_timeframe") or c.get("decision_timeframe") or "5m")
 
             # 2) 先发布图表状态，再进入观测计算
             pre_obs_layer = {
@@ -219,17 +367,30 @@ class RlSarStrategy(IStrategy):
             }
 
             # 3) 再做观察（基于同一份已刷新的 df_rl）
-            window = int(self.startup_candle_count)
+            try:
+                ow = int(c.get("observation_window"))
+            except (TypeError, ValueError):
+                ow = 0
+            if ow < 1:
+                ow = 64
+            window = max(20, min(ow, 512))
+            if df_rl is not None and len(df_rl) > 0:
+                window = min(window, len(df_rl))
             base_cols = ["open", "high", "low", "close", "volume"]
-            ind_cols = indicator_feature_columns(inds)
+            if inc_flow:
+                base_cols = base_cols + ["rl__buy_vol", "rl__sell_vol"]
+            ind_cols = indicator_feature_columns(inds) + mtf_rl_column_names()
+            norm_mode = str(c.get("obs_normalization") or "zscore")
             mat, names = build_observation_matrix(
                 df_rl,
                 base_cols=base_cols,
                 indicator_cols=ind_cols,
                 window=window,
+                include_clock_features=inc_clk and "date" in df_rl.columns,
+                normalization=norm_mode,
             )
             last_row = mat[-1].tolist() if mat.size else []
-            expected_cols = indicator_feature_columns(inds)
+            expected_cols = list(ind_cols)
             present_cols = [c for c in expected_cols if c in names]
             missing_cols = [c for c in expected_cols if c not in names]
             obs_layer = {
@@ -266,8 +427,12 @@ class RlSarStrategy(IStrategy):
                     "present_feature_cols": present_cols,
                     "missing_feature_cols": missing_cols,
                 },
+                "obs_extras": {
+                    "include_clock_features": inc_clk,
+                    "include_flow_volume_features": inc_flow,
+                },
                 "note": (
-                    "z-score 正则化后的观测矩阵末行，全量见 feature_names 顺序；"
+                    "窗口内标准化（obs_normalization）后的观测矩阵末行，全量见 feature_names 顺序；"
                     "K 线推送窗口与图表、指标为同一滑动 n 根，每步观测后整窗刷新。"
                 ),
             }
@@ -284,8 +449,8 @@ class RlSarStrategy(IStrategy):
             else "未限定品种（图表默认主品种）"
         )
         env_note = (
-            f"决策间隔 {rp['decision_timeframe']}；{sel_note}；"
-            f"初始权益 {rp['initial_equity']}；模式 {rp['episode_mode']}{rho_note}。"
+            f"决策间隔 {rp['decision_timeframe']}；观测窗口 {rp.get('observation_window', '—')} 根；"
+            f"{sel_note}；初始权益 {rp['initial_equity']}；模式 {rp['episode_mode']}{rho_note}。"
         )
         last_action: dict[str, Any]
         if not en:
@@ -332,6 +497,12 @@ class RlSarStrategy(IStrategy):
             indicator_overlays=overlays,
             observation_layer=obs_layer,
         )
+        if en and decision_due:
+            self._maybe_append_finetune_log(
+                metadata,
+                obs_layer,
+                eff_path or str(cfg_default or ""),
+            )
         if en and decision_due and (not self._bootstrap_observation_done) and (not obs_layer.get("skipped")):
             self._bootstrap_observation_done = True
         return df_rl

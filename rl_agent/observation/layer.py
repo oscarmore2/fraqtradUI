@@ -55,12 +55,25 @@ def _zscore_window(mat: np.ndarray) -> np.ndarray:
     return out.astype(np.float32)
 
 
+def _minmax_window(mat: np.ndarray) -> np.ndarray:
+    out = np.zeros_like(mat, dtype=np.float64)
+    for j in range(mat.shape[1]):
+        col = mat[:, j]
+        lo = float(np.nanmin(col))
+        hi = float(np.nanmax(col))
+        span = hi - lo + 1e-8
+        out[:, j] = np.nan_to_num((col - lo) / span * 2.0 - 1.0, nan=0.0)
+    return out.astype(np.float32)
+
+
 def build_observation_matrix(
     dataframe: pd.DataFrame,
     *,
     base_cols: list[str],
     indicator_cols: list[str],
     window: int,
+    include_clock_features: bool = False,
+    normalization: str = "zscore",
 ) -> tuple[np.ndarray, list[str]]:
     feat_names = list(base_cols) + list(indicator_cols)
     use = [c for c in feat_names if c in dataframe.columns]
@@ -70,7 +83,23 @@ def build_observation_matrix(
     raw = tail.values
     if raw.size == 0:
         return np.zeros((0, len(use)), dtype=np.float32), use
-    return _zscore_window(raw), use
+    if str(normalization).lower() == "minmax":
+        normed = _minmax_window(raw)
+    else:
+        normed = _zscore_window(raw)
+    names_out = list(use)
+    if include_clock_features and "date" in dataframe.columns:
+        from rl_agent.observation.clock_flow import (
+            CLOCK_FEATURE_NAMES,
+            stack_clock_features_for_dates,
+        )
+
+        dates_tail = dataframe["date"].tail(window)
+        if len(dates_tail) == normed.shape[0]:
+            clk = stack_clock_features_for_dates(dates_tail)
+            normed = np.hstack([normed, clk]).astype(np.float32)
+            names_out = names_out + list(CLOCK_FEATURE_NAMES)
+    return normed, names_out
 
 
 def observation_layer_summary(

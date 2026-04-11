@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>VN-Freq RL 控制台</title>
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <style>
     :root {
       --bg: #0f1114;
@@ -125,6 +126,11 @@
       white-space: pre-wrap;
       word-break: break-all;
     }
+    .train-loss-chart-box {
+      height: 220px;
+      position: relative;
+      margin-bottom: 0.65rem;
+    }
     #trainLogs {
       height: 180px;
       overflow: auto;
@@ -138,6 +144,18 @@
       white-space: pre-wrap;
       word-break: break-all;
     }
+    .train-cfg-details { margin: 0.5rem 0; border: 1px solid var(--border); border-radius: 8px; padding: 0.5rem 0.6rem; }
+    .train-cfg-details summary { margin-bottom: 0.35rem; }
+    .train-cfg-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: 0.35rem 0.75rem;
+      align-items: end;
+      margin-bottom: 0.5rem;
+    }
+    .train-cfg-grid label { display: flex; flex-direction: column; gap: 0.15rem; font-size: 0.68rem; color: var(--muted); margin: 0; }
+    .train-cfg-grid input[type="text"], .train-cfg-grid select { font-size: 0.72rem; padding: 0.25rem 0.35rem; margin: 0; }
+    .train-cfg-grid label.train-cb-row { flex-direction: row; align-items: center; gap: 0.4rem; }
     table.pair-table { width: 100%; border-collapse: collapse; font-size: 0.72rem; }
     table.pair-table th, table.pair-table td {
       text-align: left;
@@ -150,6 +168,7 @@
     table.pair-table label { display: inline; margin: 0; font-size: inherit; color: var(--text); }
     table.pair-table input[type="checkbox"] { margin: 0 0.15rem 0 0; vertical-align: middle; }
     .pair-tf { width: 72px !important; margin-bottom: 0 !important; padding: 0.25rem !important; font-size: 0.7rem !important; }
+    select.global-tf { max-width: 100%; margin-bottom: 0.35rem; }
     .empty { color: var(--muted); font-size: 0.85rem; }
     #obsBox { font-size: 0.78rem; line-height: 1.5; color: var(--muted); }
     .panel-block { margin-bottom: 0; }
@@ -248,38 +267,51 @@
       <aside class="panel">
         <div class="panel-block">
         <h2>初始参数</h2>
-        <label for="modelPath">模型路径（PPO checkpoint）</label>
-        <input type="text" id="modelPath" placeholder="/path/to/model.zip" autocomplete="off" list="modelPathList" />
+        <label for="modelPath" title="PPO 模型 .zip 路径；实盘推理与「刷新模型列表」候选来源。">模型路径（PPO checkpoint）</label>
+        <input type="text" id="modelPath" placeholder="/path/to/model.zip" autocomplete="off" list="modelPathList" title="PPO 模型 .zip 路径；实盘推理与「刷新模型列表」候选来源。" />
         <datalist id="modelPathList"></datalist>
         <div class="row" style="margin-top:-0.25rem;margin-bottom:0.5rem">
           <button type="button" class="btn-add-row" id="btnRefreshModels" style="margin-top:0">刷新模型列表</button>
         </div>
-        <label for="maxCandles">K 线推送条数</label>
-        <input type="number" id="maxCandles" min="20" max="500" step="10" />
-        <label for="maxLogs">日志保留行数</label>
-        <input type="number" id="maxLogs" min="50" max="2000" step="50" />
+        <label for="maxCandles" title="推送到前端的 K 线条数上限；影响图表与观测历史长度。">K 线推送条数</label>
+        <input type="number" id="maxCandles" min="20" max="500" step="10" title="推送到前端的 K 线条数上限；影响图表与观测历史长度。" />
+        <label for="maxLogs" title="右侧「运行日志」区域保留的最大行数。">日志保留行数</label>
+        <input type="number" id="maxLogs" min="50" max="2000" step="50" title="右侧「运行日志」区域保留的最大行数。" />
+        <label for="rlFinetuneLogPath" title="每次有效观测节拍追加一行 JSON，不含完整 obs；用于审计或后续离线微调。">续训审计日志（rl_finetune_log_path，JSONL，可选）</label>
+        <input type="text" id="rlFinetuneLogPath" placeholder="user_data/rl_dashboard/rl_finetune_log.jsonl" autocomplete="off" title="每次有效观测节拍追加一行 JSON，不含完整 obs；用于审计或后续离线微调" />
         <hr class="sep" />
-        <p class="sub" style="margin:0 0 0.5rem">决策步长：每次观察并决定 action 的间隔（建议与策略主周期一致）</p>
-        <label for="decisionTf">决策间隔（decision_timeframe）</label>
-        <input type="text" id="decisionTf" placeholder="5m" autocomplete="off" title="如 1m、5m、15m、1h" />
+        <p class="sub" style="margin:0 0 0.5rem">决策与特征 K 线分离：<strong>特征周期（candle_timeframe）</strong>可在下方下拉选择（如 15m、1h）；须<strong>粗于或等于</strong>决策间隔。每品种可在表格中单独覆盖。策略与 freqtrade <code>config.timeframe</code> 应与<strong>决策间隔</strong>一致。</p>
+        <label for="decisionTf" title="策略决策节拍；须不长于下方特征周期；与 Freqtrade config.timeframe 一致。">决策间隔（decision_timeframe）</label>
+        <select id="decisionTf" class="global-tf" title="策略决策节拍；须不长于下方特征周期；与 Freqtrade config.timeframe 一致。"></select>
+        <label for="candleTf" title="图表与观测主周期；应粗于或等于决策间隔；可被每品种在表格中单独覆盖。">特征 K 线周期（candle_timeframe，全局默认）</label>
+        <select id="candleTf" class="global-tf" title="图表与观测主周期；应粗于或等于决策间隔；可被每品种在表格中单独覆盖。"></select>
+        <label for="observationWindow" title="RlSarStrategy 观测矩阵行数；须与训练 YAML env.window 一致。">观测窗口（根 K 线，与训练 env.window 同步）</label>
+        <input type="number" id="observationWindow" min="20" max="512" step="1" title="RlSarStrategy 观测矩阵行数；须与训练 YAML env.window 一致。" />
         <hr class="sep" />
         <p class="sub" style="margin:0 0 0.5rem">环境与奖励（ρ 仅循环模式）</p>
-        <label for="initialEquity">初始权益（模拟/对照训练）</label>
-        <input type="number" id="initialEquity" min="1" step="100" />
-        <label for="episodeMode">运行模式</label>
-        <select id="episodeMode">
+        <label for="initialEquity" title="模拟初始权益（USDT）；与训练 env.initial_equity 应对齐。">初始权益（模拟/对照训练）</label>
+        <input type="number" id="initialEquity" min="1" step="100" title="模拟初始权益（USDT）；与训练 env.initial_equity 应对齐。" />
+        <label for="episodeMode" title="single：数据用尽结束；loop：可循环 episode，可配合 ρ 衰减。">运行模式</label>
+        <select id="episodeMode" title="single：数据用尽结束；loop：可循环 episode，可配合 ρ 衰减。">
           <option value="single">单次模式</option>
           <option value="loop">循环模式</option>
         </select>
-        <label for="rewardRho">衰减系数 ρ（仅循环：reward × ρ^refill）</label>
-        <input type="number" id="rewardRho" step="0.01" min="0.01" max="10" />
+        <label for="rewardRho" title="仅循环模式：每步 reward 可乘以 ρ^refill；ρ=1 表示不衰减。">衰减系数 ρ（仅循环：reward × ρ^refill）</label>
+        <input type="number" id="rewardRho" step="0.01" min="0.01" max="10" title="仅循环模式：每步 reward 可乘以 ρ^refill；ρ=1 表示不衰减。" />
+        <label for="obsNormalization" title="观测窗口内标准化方式；须与训练 env.obs_normalization 一致。">观测标准化（与训练 env.obs_normalization 对齐）</label>
+        <select id="obsNormalization" title="观测窗口内标准化方式；须与训练 env.obs_normalization 一致。">
+          <option value="zscore">z-score（窗口内）</option>
+          <option value="minmax">min-max → [−1,1]</option>
+        </select>
+        <label class="pair-table" style="display:block;margin-top:0.35rem" title="与训练 env.include_clock_features 一致：每根 K 追加 UTC 时间编码。"><input type="checkbox" id="incClock" title="与训练 env.include_clock_features 一致。" /> 时间特征（include_clock_features，与 YAML env 同步）</label>
+        <label class="pair-table" style="display:block" title="与训练 env.include_flow_volume_features 一致：买卖量代理特征。"><input type="checkbox" id="incFlow" title="与训练 env.include_flow_volume_features 一致。" /> 买卖量代理（include_flow_volume_features）</label>
         </div>
         <div class="pair-section panel-block">
         <h2>交易对与盘口（最多 <span id="maxSel">5</span> 个）</h2>
-        <p class="sub" style="margin:0 0 0.5rem">候选含常用 USDT 永续；保存时若不在 <code>pair_whitelist</code> 将自动写入 <code>user_data/config.json</code>（新增品种后若机器人未加载该交易对，请重启 <code>freqtrade trade</code>）。每行可选 K 线与指标。</p>
+        <p class="sub" style="margin:0 0 0.5rem">候选含常用 USDT 永续；保存时若不在 <code>pair_whitelist</code> 将自动写入 <code>user_data/config.json</code>（新增品种后若机器人未加载该交易对，请重启 <code>freqtrade trade</code>）。每行选择品种与 K 线周期即可；指标固定为全量（与训练 catalog 一致）。</p>
         <div style="overflow-x:auto; max-height:280px;">
           <table class="pair-table" id="pairTable">
-            <thead><tr><th>选</th><th>品种</th><th>K线</th><th>RSI</th><th>EMA</th><th>ATR</th><th>SAR</th><th></th></tr></thead>
+            <thead><tr><th>品种</th><th>K线</th><th></th></tr></thead>
             <tbody id="pairRows"></tbody>
           </table>
         </div>
@@ -315,20 +347,51 @@
         </div>
         <div class="panel" style="margin-bottom:1rem;">
           <h2>训练任务（网页启动）</h2>
-          <p class="sub" style="margin:0 0 0.5rem">训练配置由当前页面参数自动生成，无需手填 YAML。</p>
-          <label for="trainCkptDir">训练保存目录（checkpoint_dir）</label>
-          <input type="text" id="trainCkptDir" value="rl_agent/training/checkpoints" autocomplete="off" list="trainCkptDirList" />
+          <p class="sub" style="margin:0 0 0.5rem">训练与环境的完整参数来自下方 YAML 配置文件（默认 <code>user_data/rl_dashboard/train.config.yaml</code>）。打开页面时会从磁盘加载；保存后写回文件并同步到 <code>control.json</code>（与实盘 RL 重叠的字段）。开始训练时以该文件为基底，再用左侧控制台品种/权益等覆盖生成临时配置。</p>
+          <label for="trainConfigPath" title="train_ppo 读取的 YAML；保存时写回磁盘并同步 control.json。">训练配置文件路径（相对仓库根）</label>
+          <input type="text" id="trainConfigPath" value="user_data/rl_dashboard/train.config.yaml" autocomplete="off" list="trainConfigPathList" title="train_ppo 读取的 YAML；保存时写回磁盘并同步 control.json。" />
+          <datalist id="trainConfigPathList"></datalist>
+          <div class="row" style="margin-bottom:0.5rem">
+            <button type="button" class="btn-add-row" id="btnTrainConfigReload">从磁盘加载 YAML</button>
+            <button type="button" class="btn-primary" id="btnTrainConfigSave">保存到 YAML + 同步控制台</button>
+          </div>
+          <details class="train-cfg-details" open>
+            <summary class="sub" style="cursor:pointer;user-select:none">data · 数据与品种</summary>
+            <div id="tcDataFields" class="train-cfg-grid"></div>
+            <label for="tc_data_pairs" title="训练数据与环境中使用的交易对白名单；每行一个，与 Freqtrade 品种写法一致。">data.pairs（每行一个交易对）</label>
+            <textarea id="tc_data_pairs" rows="4" style="width:100%;font-size:0.75rem" placeholder="XAU/USDT:USDT" title="训练数据与环境中使用的交易对白名单；每行一个，与 Freqtrade 品种写法一致。"></textarea>
+          </details>
+          <details class="train-cfg-details">
+            <summary class="sub" style="cursor:pointer;user-select:none">env · 环境与奖励（与 train_ppo / EnvConfig 一致）</summary>
+            <div id="tcEnvFields" class="train-cfg-grid"></div>
+            <label for="tc_env_mtf_timeframes" title="逗号分隔的更大周期列表（如 1m, 15m, 1h）。在特征宽表上按时间对齐合并这些周期的 RSI(14) 与 log 收益等 MTF 列；datadir 下须存在对应周期 feather，缺失则相关特征填 0。与 rl_agent/data/mtf_wide.py 中 add_mtf_features_to_wide 一致。">mtf_timeframes（逗号分隔）</label>
+            <input type="text" id="tc_env_mtf_timeframes" placeholder="1m, 15m, 1h" title="逗号分隔的更大周期列表。用于拼接多周期辅助特征列（如 {prefix}__mtf_{周期}_rsi_14）；本地需能加载对应周期 feather，否则该周期特征为 0。" />
+          </details>
+          <details class="train-cfg-details">
+            <summary class="sub" style="cursor:pointer;user-select:none">training · PPO 与 checkpoint</summary>
+            <div id="tcTrainingFields" class="train-cfg-grid"></div>
+          </details>
+          <label for="trainCkptDir" title="启动训练任务时覆盖 YAML 中的 training.checkpoint_dir；模型与 VecNormalize 写入此目录。">训练保存目录覆盖（启动时写入 training.checkpoint_dir，可选）</label>
+          <input type="text" id="trainCkptDir" value="rl_agent/training/checkpoints" autocomplete="off" list="trainCkptDirList" title="启动训练任务时覆盖 YAML 中的 training.checkpoint_dir；模型与 VecNormalize 写入此目录。" />
           <datalist id="trainCkptDirList"></datalist>
-          <label for="trainResumePath">续训 checkpoint（实盘增量可选）</label>
-          <input type="text" id="trainResumePath" placeholder="留空则自动用当前模型或最新checkpoint" autocomplete="off" list="modelPathList" />
+          <label for="trainResumePath" title="实盘增量训练等：指定用作起点的 .zip；留空则由后端选用当前控制台模型或目录内最新 checkpoint。">续训 checkpoint（实盘增量可选）</label>
+          <input type="text" id="trainResumePath" placeholder="留空则自动用当前模型或最新checkpoint" autocomplete="off" list="modelPathList" title="实盘增量训练等：指定用作起点的 .zip；留空则由后端选用当前控制台模型或目录内最新 checkpoint。" />
           <div class="row">
             <button type="button" class="btn-ok" id="btnTrainStartHist">历史预训练</button>
             <button type="button" class="btn-ok" id="btnTrainStartLive">实盘增量训练</button>
             <button type="button" class="btn-danger" id="btnTrainStop">停止训练</button>
             <button type="button" class="btn-add-row" id="btnTrainRefresh" style="margin-top:0">刷新状态</button>
+            <button type="button" class="btn-add-row" id="btnTrainClearLogs" style="margin-top:0">清空日志</button>
+            <button type="button" class="btn-add-row" id="btnTrainCopyLogs" style="margin-top:0">拷贝日志</button>
           </div>
           <p class="sub" id="trainStatusText" style="margin:0.4rem 0">训练状态：—</p>
           <div id="trainLogs"></div>
+          <div id="trainLossPanel" style="display:none;margin-top:0.75rem">
+            <h3 class="sub" style="margin:0 0 0.35rem;font-size:0.82rem">PPO 训练损失（SB3 各 train/* 指标，横轴 timestep）</h3>
+            <p class="sub" style="margin:0 0 0.4rem;font-size:0.66rem;color:var(--muted)">上图：loss、policy_gradient_loss、value_loss、entropy_loss；下图：approx_kl、clip_fraction、explained_variance 等。与「开始训练」同步写入，约每 3 秒刷新。</p>
+            <div id="trainLossBoxMain" class="train-loss-chart-box"><canvas id="trainLossCanvasMain"></canvas></div>
+            <div id="trainLossBoxDiag" class="train-loss-chart-box"><canvas id="trainLossCanvasDiag"></canvas></div>
+          </div>
         </div>
         <div class="grid" style="grid-template-columns: 1fr 1fr; margin-bottom:1rem;">
           <div class="panel">
@@ -342,6 +405,10 @@
         </div>
         <div class="panel">
           <h2>运行日志</h2>
+          <div class="row" style="margin-bottom:0.5rem">
+            <button type="button" class="btn-add-row" id="btnRuntimeClearLogs" style="margin-top:0">清空日志</button>
+            <button type="button" class="btn-add-row" id="btnRuntimeCopyLogs" style="margin-top:0">拷贝日志</button>
+          </div>
           <div id="logs"></div>
         </div>
       </section>
@@ -358,16 +425,238 @@
     let chart = null, series = null, sarLine = null, emaLine = null, atrLine = null;
     let rsiChart = null, rsiLine = null, atrChart = null;
     const TF_OPTS = ["1m","3m","5m","15m","30m","1h","4h","1d"];
+    const ALL_RL_INDICATOR_IDS = [
+      "rsi_14", "ema_20", "ema_50", "atr_14", "sar", "macd", "bollinger", "volatility",
+      "volume_z", "obv", "stoch", "cci", "williams_r", "mfi", "crypto_extras",
+    ];
+
+    function trainFieldTitle(hint) {
+      if (!hint) return "";
+      const t = String(hint).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+      return ` title="${t}"`;
+    }
+
+    const TRAIN_DATA_FIELDS = [
+      { key: "datadir", label: "datadir", type: "str", hint: "OHLCV feather 根目录（相对仓库根），与 Freqtrade download-data 输出一致，通常为 user_data/data。" },
+      { key: "exchange", label: "exchange", type: "str", hint: "交易所子目录名（如 binance），对应 datadir/{exchange}/futures/ 下的 feather 文件。" },
+      { key: "decision_timeframe", label: "decision_timeframe（数据/feather 粒度，须≤candle）", type: "select", options: TF_OPTS, hint: "本地必须存在该周期的期货 feather；环境步进与细周期成交价的基准；须细于或等于 candle_timeframe。" },
+      { key: "candle_timeframe", label: "candle_timeframe（特征粗 K，任意周期如 15m/1h）", type: "select", options: TF_OPTS, hint: "特征用的更粗 K 线周期；与 decision 不同时，由细周期在内存聚合成「进行中」粗棒，无需单独下载粗周期 feather。" },
+      { key: "observation_step", label: "observation_step（可选，更细观察如 10s；内存插行）", type: "str", optional: true, hint: "可选。在相邻原生 K 线之间插入更密的时间行以增高 env 步频；OHLC 前向填充，非真实 tick。留空则一步对应 decision_timeframe。" },
+      { key: "use_synthetic", label: "use_synthetic", type: "cb", hint: "无本地 feather 时生成随机合成 K 线，仅用于管线冒烟，不用于严肃训练。" },
+      { key: "synthetic_bars", label: "synthetic_bars", type: "int", hint: "use_synthetic 为真时生成的 K 线条数。" },
+    ];
+    const TRAIN_ENV_FIELDS = [
+      { key: "window", label: "window", type: "int", hint: "观测窗口长度（最近多少根 K 线展平为特征）；须与实盘 RlSarStrategy / control 中 observation_window 一致。" },
+      { key: "initial_equity", label: "initial_equity", type: "float", hint: "模拟初始权益（USDT 计价），用于仓位与杠杆计算。" },
+      { key: "stake_fraction", label: "stake_fraction", type: "float", hint: "单笔开仓名义本金占当前权益的比例（再乘以杠杆）。" },
+      { key: "leverage_min", label: "leverage_min", type: "float", hint: "离散杠杆档位的最小杠杆。" },
+      { key: "leverage_max", label: "leverage_max", type: "float", hint: "离散杠杆档位的最大杠杆。" },
+      { key: "leverage_bins", label: "leverage_bins", type: "int", hint: "杠杆离散档位数（含端点）。" },
+      { key: "maker_fee_bps", label: "maker_fee_bps", type: "float", hint: "Maker 手续费（基点，1bps=0.01%）。" },
+      { key: "taker_fee_bps", label: "taker_fee_bps", type: "float", hint: "Taker 手续费（基点）。" },
+      { key: "slippage_bps", label: "slippage_bps", type: "float", hint: "成交流滑点（基点）；买加卖减。" },
+      { key: "episode_mode", label: "episode_mode", type: "select", options: ["single", "loop"], hint: "single：数据用尽结束；loop：可循环 episode，可配合 reward_decay_rho。" },
+      { key: "reward_decay_rho", label: "reward_decay_rho", type: "float", hint: "循环模式下每步 reward 可乘以 rho^refill_count；rho=1 表示不衰减。" },
+      { key: "reward_type", label: "reward_type", type: "select", options: ["equity_delta", "log_equity_delta"], hint: "权益差分或对数权益差分作为基础奖励。" },
+      { key: "reward_clip", label: "reward_clip（null=不裁，常用1）", type: "float", optional: true, hint: "将每步 reward 裁剪到 [-clip, clip]；null 表示不裁剪。" },
+      { key: "reward_running_norm", label: "reward_running_norm", type: "cb", hint: "对标量 reward 做指数滑动 mean/std 标准化后再 clip。" },
+      { key: "reward_norm_ema_alpha", label: "reward_norm_ema_alpha", type: "float", hint: "reward 滑动统计的 EMA 系数。" },
+      { key: "reward_norm_eps", label: "reward_norm_eps", type: "float", hint: "标准化分母下限，避免除零。" },
+      { key: "reward_norm_reset_each_episode", label: "reward_norm_reset_each_episode", type: "cb", hint: "true 时每次 env.reset 清零滑动统计。" },
+      { key: "reward_drawdown_penalty_coef", label: "reward_drawdown_penalty_coef", type: "float", hint: "每步按相对历史峰值的回撤惩罚系数。" },
+      { key: "reward_position_carry_bps", label: "reward_position_carry_bps", type: "float", hint: "有持仓时每步占用成本（bps×权益）。" },
+      { key: "reward_win_time_efficiency_coef", label: "reward_win_time_efficiency_coef", type: "float", hint: "盈利平仓步鼓励更快兑现的系数。" },
+      { key: "reward_loss_fast_penalty_coef", label: "reward_loss_fast_penalty_coef", type: "float", hint: "亏损平仓步对「过快亏损」的额外惩罚。" },
+      { key: "reward_risk_mode", label: "reward_risk_mode", type: "select", options: ["standard", "pnl_minus_drawdown", "sortino_step", "diff_sharpe_step"], hint: "奖励风险调整模式：标准、减回撤、Sortino 步、差分 Sharpe 步等。" },
+      { key: "risk_lambda_dd", label: "risk_lambda_dd", type: "float", hint: "pnl_minus_drawdown 模式下回撤项权重 λ。" },
+      { key: "risk_lambda_bear_multiplier", label: "risk_lambda_bear_multiplier", type: "float", hint: "判定为熊市时 λ 的乘子。" },
+      { key: "bear_regime_lookback", label: "bear_regime_lookback", type: "int", hint: "牛熊判定参考的收盘 log 收益窗口长度。" },
+      { key: "bear_regime_log_return_threshold", label: "bear_regime_log_return_threshold", type: "float", hint: "窗口累计 log 收益低于该阈值视为熊市。" },
+      { key: "regime_reference_pair_index", label: "regime_reference_pair_index", type: "int", hint: "牛熊判定参考的 pairs 下标。" },
+      { key: "sortino_window", label: "sortino_window", type: "int", hint: "sortino_step 模式下下行波动窗口长度。" },
+      { key: "diff_sharpe_ema_alpha", label: "diff_sharpe_ema_alpha", type: "float", hint: "diff_sharpe_step 下权益收益率 EMA 的 α。" },
+      { key: "bull_hold_reward_bps", label: "bull_hold_reward_bps", type: "float", hint: "牛市持有多头时每步奖励（bps×权益）。" },
+      { key: "bear_hold_long_penalty_bps", label: "bear_hold_long_penalty_bps", type: "float", hint: "熊市持有多头时每步惩罚（bps）。" },
+      { key: "bear_close_long_bonus", label: "bear_close_long_bonus", type: "float", hint: "熊市平多一次性加成。" },
+      { key: "reward_trade_close_only", label: "reward_trade_close_only", type: "cb", hint: "true 时仅在有平仓的步保留 dense 权益差分，否则为 0（稀疏）。" },
+      { key: "reward_basis", label: "reward_basis", type: "select", options: ["equity_step", "trade_close_realized"], hint: "主奖励基于每步权益变化或仅平仓已实现净盈亏。" },
+      { key: "take_profit_pct", label: "take_profit_pct", type: "float", optional: true, hint: "平仓盈利比例阈值，触发 reward_take_profit_bonus。" },
+      { key: "stop_loss_pct", label: "stop_loss_pct", type: "float", optional: true, hint: "平仓亏损比例阈值，触发 reward_stop_loss_penalty。" },
+      { key: "reward_take_profit_bonus", label: "reward_take_profit_bonus", type: "float", hint: "触发止盈阈值时的额外奖励系数。" },
+      { key: "reward_stop_loss_penalty", label: "reward_stop_loss_penalty", type: "float", hint: "触发止损阈值时的额外惩罚系数。" },
+      { key: "max_episode_steps", label: "max_episode_steps", type: "int", optional: true, hint: "单局最大步数截断；null 表示仅数据用尽时结束。" },
+      { key: "include_indicators", label: "include_indicators", type: "cb", hint: "是否在观测中加入 RSI/EMA/ATR 等技术指标列。" },
+      { key: "include_clock_features", label: "include_clock_features", type: "cb", hint: "每根 K 追加 UTC 时间 sin/cos 编码（6 维）。" },
+      { key: "include_flow_volume_features", label: "include_flow_volume_features", type: "cb", hint: "每品种追加买卖量代理特征（需数据或 OHLC 近似）。" },
+      { key: "obs_normalization", label: "obs_normalization", type: "select", options: ["zscore", "minmax"], hint: "观测窗口内列标准化方式；须与实盘 control 一致。" },
+      { key: "random_start", label: "random_start", type: "cb", hint: "reset 时是否在合法范围内随机起点，增强泛化。" },
+      { key: "execution_model", label: "execution_model", type: "select", options: ["level_a", "level_b"], hint: "level_a：下一根 K 开盘价成交；level_b：限价单 + TTL。" },
+      { key: "limit_offset_bins", label: "limit_offset_bins", type: "int", hint: "Level B 下限价相对参考价的档位数。" },
+      { key: "order_ttl_bars", label: "order_ttl_bars", type: "int", hint: "Level B 下挂单未成交时最多保留的 K 线根数。" },
+    ];
+    const TRAIN_TRAINING_FIELDS = [
+      { key: "algorithm", label: "algorithm", type: "str", hint: "目前为 PPO；保留字段便于扩展。" },
+      { key: "epochs", label: "epochs（每轮重训新 PPO）", type: "int", hint: "训练轮数；每轮会新建环境与模型，仅第 0 轮使用 resume_path 加载 checkpoint。" },
+      { key: "timesteps_per_epoch", label: "timesteps_per_epoch（空=用 total_timesteps）", type: "int", optional: true, hint: "每轮采样的环境步数；留空则每轮使用 total_timesteps。" },
+      { key: "total_timesteps", label: "total_timesteps", type: "int", hint: "每轮默认采样的总步数（与 timesteps_per_epoch 二选一逻辑见上）。" },
+      { key: "learning_rate", label: "learning_rate", type: "float", hint: "PPO 策略网络学习率；续训微调时宜适当减小。" },
+      { key: "n_steps", label: "n_steps", type: "int", hint: "每次策略更新前收集的 rollout 步数。" },
+      { key: "batch_size", label: "batch_size", type: "int", hint: "PPO 小批量大小。" },
+      { key: "seed", label: "seed", type: "int", hint: "随机种子；每 epoch 会叠加偏移。" },
+      { key: "checkpoint_dir", label: "checkpoint_dir", type: "str", hint: "模型与 VecNormalize 保存目录（相对仓库根）。" },
+      { key: "save_freq", label: "save_freq", type: "int", hint: "训练过程中 CheckpointCallback 保存间隔（步数）。" },
+      { key: "vec_normalize", label: "vec_normalize", type: "cb", hint: "是否对观测与回报做 VecNormalize；续训时若存在 vec_normalize.pkl 会尝试加载。" },
+      { key: "vec_normalize_clip_reward", label: "vec_normalize_clip_reward", type: "float", hint: "VecNormalize 对回报的标准化裁剪上限。" },
+      { key: "loss_log_path", label: "loss_log_path（仪表盘损失 JSON）", type: "str", optional: true, hint: "SB3 训练损失曲线写入的 JSON 路径，供仪表盘绘图。" },
+      { key: "loss_log_append", label: "loss_log_append（不清空历史曲线）", type: "cb", hint: "true 时不覆盖已有损失文件，追加曲线点。" },
+      { key: "loss_log_max_points", label: "loss_log_max_points", type: "int", optional: true, hint: "损失曲线保留的最大点数，防止文件过大。" },
+      { key: "resume_path", label: "resume_path", type: "str", optional: true, hint: "预训练得到的 .zip 路径（相对仓库根或绝对路径）；存在时从该 checkpoint 续训，且 learn(reset_num_timesteps=false)。" },
+      { key: "continue_learning", label: "continue_learning（续训提示）", type: "cb", hint: "文档性勾选；真正续训由 resume_path 决定。未设 resume 而勾选会打印警告。" },
+    ];
 
     let pairCatalog = [];
     let modelCatalog = [];
     let pathHistory = {
       inference_model_paths: [],
       train_checkpoint_dirs: [],
+      train_config_paths: [],
     };
     let maxPairs = 5;
     let chartViewIndex = 0;
     let lastStateSnapshot = null;
+    let chartTrainLossMain = null;
+    let chartTrainLossDiag = null;
+    const TRAIN_LOSS_SKIP = new Set(["train/n_updates"]);
+    const TRAIN_LOSS_DIAG_KEYS = new Set([
+      "train/approx_kl", "train/clip_fraction", "train/explained_variance",
+      "train/clip_range", "train/clip_range_vf", "train/std",
+    ]);
+    const TRAIN_LOSS_COLORS = ["#38bdf8", "#a78bfa", "#f472b6", "#fbbf24", "#34d399", "#fb7185", "#94a3b8", "#22d3ee", "#c084fc"];
+
+    function splitTrainLossKeys(keys) {
+      const main = [];
+      const diag = [];
+      for (const k of keys) {
+        if (TRAIN_LOSS_SKIP.has(k)) continue;
+        if (TRAIN_LOSS_DIAG_KEYS.has(k)) diag.push(k);
+        else main.push(k);
+      }
+      return { main, diag };
+    }
+
+    function buildTrainLossDatasets(pts, keyList) {
+      return keyList.map((k, i) => ({
+        label: k,
+        data: pts.map((p) => {
+          const v = p[k];
+          return typeof v === "number" && Number.isFinite(v) ? v : null;
+        }),
+        borderColor: TRAIN_LOSS_COLORS[i % TRAIN_LOSS_COLORS.length],
+        backgroundColor: "transparent",
+        tension: 0.12,
+        pointRadius: 0,
+        borderWidth: 1.5,
+      }));
+    }
+
+    function ensureTrainLossChart(canvasId, prev, labels, datasets) {
+      const el = document.getElementById(canvasId);
+      if (!el || typeof Chart === "undefined") return prev;
+      const grid = "rgba(148,163,184,0.12)";
+      const tick = "#94a3b8";
+      if (prev) {
+        prev.data.labels = labels;
+        prev.data.datasets = datasets;
+        prev.update("none");
+        return prev;
+      }
+      return new Chart(el, {
+        type: "line",
+        data: { labels, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          interaction: { mode: "index", intersect: false },
+          plugins: {
+            legend: {
+              labels: { color: "#cbd5e1", font: { size: 10 }, boxWidth: 10 },
+            },
+          },
+          scales: {
+            x: {
+              ticks: { color: tick, maxTicksLimit: 10, font: { size: 10 } },
+              grid: { color: grid },
+            },
+            y: {
+              ticks: { color: tick, font: { size: 10 } },
+              grid: { color: grid },
+            },
+          },
+        },
+      });
+    }
+
+    function renderTrainLossCharts(data) {
+      const panel = document.getElementById("trainLossPanel");
+      const boxM = document.getElementById("trainLossBoxMain");
+      const boxD = document.getElementById("trainLossBoxDiag");
+      if (!panel || !boxM || !boxD) return;
+      const pts = Array.isArray(data.points) ? data.points : [];
+      let keys = Array.isArray(data.metric_keys) ? data.metric_keys.slice() : [];
+      if (!keys.length && pts.length) {
+        const s = new Set();
+        for (const row of pts) {
+          if (!row || typeof row !== "object") continue;
+          for (const k of Object.keys(row)) {
+            if (k === "timestep" || k === "epoch") continue;
+            if (typeof row[k] === "number" && Number.isFinite(row[k])) s.add(k);
+          }
+        }
+        keys = Array.from(s).sort();
+      }
+      if (!pts.length || !keys.length) {
+        panel.style.display = "none";
+        if (chartTrainLossMain) {
+          chartTrainLossMain.destroy();
+          chartTrainLossMain = null;
+        }
+        if (chartTrainLossDiag) {
+          chartTrainLossDiag.destroy();
+          chartTrainLossDiag = null;
+        }
+        return;
+      }
+      panel.style.display = "block";
+      const labels = pts.map((p) => String(p.timestep ?? ""));
+      const { main, diag } = splitTrainLossKeys(keys);
+      boxM.style.display = main.length ? "block" : "none";
+      boxD.style.display = diag.length ? "block" : "none";
+      if (main.length) {
+        const ds = buildTrainLossDatasets(pts, main);
+        chartTrainLossMain = ensureTrainLossChart("trainLossCanvasMain", chartTrainLossMain, labels, ds);
+      } else if (chartTrainLossMain) {
+        chartTrainLossMain.destroy();
+        chartTrainLossMain = null;
+      }
+      if (diag.length) {
+        const ds2 = buildTrainLossDatasets(pts, diag);
+        chartTrainLossDiag = ensureTrainLossChart("trainLossCanvasDiag", chartTrainLossDiag, labels, ds2);
+      } else if (chartTrainLossDiag) {
+        chartTrainLossDiag.destroy();
+        chartTrainLossDiag = null;
+      }
+    }
+
+    async function loadTrainLosses() {
+      try {
+        const r = await fetch("/api/train/losses");
+        if (!r.ok) return;
+        renderTrainLossCharts(await r.json());
+      } catch (e) {
+        /* ignore */
+      }
+    }
     let pairDropdownCloseTimer = null;
     let chartTimeSyncSubscribed = false;
 
@@ -433,18 +722,42 @@
       closeAllPairDropdowns();
     }
 
-    function onPairCheck(e) {
-      if (!e.target.classList.contains("pair-sel")) return;
-      const n = document.querySelectorAll("#pairRows .pair-sel:checked").length;
-      const max = parseInt(document.getElementById("maxSel").textContent, 10) || 5;
-      if (n > max) {
-        e.target.checked = false;
-        alert("最多选择 " + max + " 个交易对");
-      }
-    }
-
     function buildTfSelect() {
       return TF_OPTS.map(t => `<option value="${t}">${t}</option>`).join("");
+    }
+
+    /** 若 current 不在预设列表中，插入一项以便下拉能显示 YAML/控制里的自定义周期 */
+    function ensureOptionInSelect(sel, value) {
+      const v = String(value || "").trim();
+      if (!v || !sel) return;
+      if ([...sel.options].some(o => o.value === v)) return;
+      const op = document.createElement("option");
+      op.value = v;
+      op.textContent = v;
+      sel.appendChild(op);
+    }
+
+    function initGlobalTfSelects() {
+      const dec = document.getElementById("decisionTf");
+      const can = document.getElementById("candleTf");
+      const html = buildTfSelect();
+      if (dec) dec.innerHTML = html;
+      if (can) can.innerHTML = html;
+    }
+
+    function setGlobalTfFromControl(c) {
+      const dec = document.getElementById("decisionTf");
+      const can = document.getElementById("candleTf");
+      const dtf = (c.decision_timeframe || c.step_timeframe || "1m").trim();
+      const ctf = (c.candle_timeframe || "5m").trim();
+      if (dec) {
+        ensureOptionInSelect(dec, dtf);
+        dec.value = dtf;
+      }
+      if (can) {
+        ensureOptionInSelect(can, ctf);
+        can.value = ctf;
+      }
     }
 
     function addPairRow(preset) {
@@ -456,7 +769,6 @@
       }
       const tr = document.createElement("tr");
       tr.innerHTML = `
-        <td><input type="checkbox" class="pair-sel" /></td>
         <td class="pair-picker-cell">
           <input type="hidden" class="pair-value" value="" />
           <div class="pair-combo">
@@ -465,10 +777,6 @@
           </div>
         </td>
         <td><select class="pair-tf candle-tf">${buildTfSelect()}</select></td>
-        <td><label><input type="checkbox" class="pair-ind" data-ind="rsi_14"/>RSI</label></td>
-        <td><label><input type="checkbox" class="pair-ind" data-ind="ema_20"/>EMA</label></td>
-        <td><label><input type="checkbox" class="pair-ind" data-ind="atr_14"/>ATR</label></td>
-        <td><label><input type="checkbox" class="pair-ind" data-ind="sar"/>SAR</label></td>
         <td><button type="button" class="btn-row-remove" title="删除此行">−</button></td>
       `;
       tb.appendChild(tr);
@@ -480,15 +788,6 @@
         const s = tr.querySelector(".candle-tf");
         if ([...s.options].some(o => o.value === ps.candle_timeframe)) s.value = ps.candle_timeframe;
       }
-      tr.querySelectorAll(".pair-ind").forEach(cb => { cb.checked = false; });
-      if (Array.isArray(ps.indicators)) {
-        ps.indicators.forEach(iid => {
-          const el = tr.querySelector(`.pair-ind[data-ind="${iid}"]`);
-          if (el) el.checked = true;
-        });
-      }
-      if (ps.checked) tr.querySelector(".pair-sel").checked = true;
-
       const search = tr.querySelector(".pair-search");
       search.addEventListener("focus", () => {
         clearTimeout(pairDropdownCloseTimer);
@@ -523,8 +822,6 @@
         addPairRow({
           pair,
           candle_timeframe: row.candle_timeframe,
-          indicators: row.indicators,
-          checked: true,
         });
       });
     }
@@ -564,15 +861,165 @@
         pathHistory = {
           inference_model_paths: Array.isArray(j.inference_model_paths) ? j.inference_model_paths : [],
           train_checkpoint_dirs: Array.isArray(j.train_checkpoint_dirs) ? j.train_checkpoint_dirs : [],
+          train_config_paths: Array.isArray(j.train_config_paths) ? j.train_config_paths : [],
         };
       } catch (e) {
         pathHistory = {
           inference_model_paths: [],
           train_checkpoint_dirs: [],
+          train_config_paths: [],
         };
       }
       document.getElementById("trainCkptDirList").innerHTML =
         (pathHistory.train_checkpoint_dirs || []).map(v => `<option value="${String(v).replace(/"/g, "&quot;")}"></option>`).join("");
+      document.getElementById("trainConfigPathList").innerHTML =
+        (pathHistory.train_config_paths || []).map(v => `<option value="${String(v).replace(/"/g, "&quot;")}"></option>`).join("");
+    }
+
+    function renderTrainFieldMarkup(section, f) {
+      const id = `tc_${section}_${f.key}`;
+      const tt = trainFieldTitle(f.hint || "");
+      if (f.type === "select") {
+        const opts = (f.options || []).map(o => `<option value="${String(o).replace(/"/g, "&quot;")}">${o}</option>`).join("");
+        return `<label for="${id}"${tt}>${f.label}<select id="${id}"${tt}>${opts}</select></label>`;
+      }
+      if (f.type === "cb") {
+        return `<label class="train-cb-row" for="${id}"${tt}><input type="checkbox" id="${id}"${tt} /> ${f.label}</label>`;
+      }
+      return `<label for="${id}"${tt}>${f.label}<input type="text" id="${id}"${tt} /></label>`;
+    }
+
+    function renderTrainConfigSchema() {
+      const td = document.getElementById("tcDataFields");
+      const te = document.getElementById("tcEnvFields");
+      const tt = document.getElementById("tcTrainingFields");
+      if (td) td.innerHTML = TRAIN_DATA_FIELDS.map(f => renderTrainFieldMarkup("data", f)).join("");
+      if (te) te.innerHTML = TRAIN_ENV_FIELDS.map(f => renderTrainFieldMarkup("env", f)).join("");
+      if (tt) tt.innerHTML = TRAIN_TRAINING_FIELDS.map(f => renderTrainFieldMarkup("training", f)).join("");
+    }
+
+    function gatherTrainSection(section, fields) {
+      const o = {};
+      for (const f of fields) {
+        const id = `tc_${section}_${f.key}`;
+        const el = document.getElementById(id);
+        if (!el) continue;
+        if (f.type === "cb") {
+          o[f.key] = el.checked;
+          continue;
+        }
+        if (f.type === "select") {
+          o[f.key] = el.value.trim();
+          continue;
+        }
+        const s = el.value.trim();
+        if (s === "") {
+          if (f.optional) o[f.key] = null;
+          else if (f.type === "int") o[f.key] = 0;
+          else if (f.type === "float") o[f.key] = 0;
+          else o[f.key] = "";
+          continue;
+        }
+        if (f.type === "int") o[f.key] = parseInt(s, 10);
+        else if (f.type === "float") o[f.key] = parseFloat(s);
+        else o[f.key] = s;
+      }
+      return o;
+    }
+
+    function applyTrainSection(section, obj, fields) {
+      if (!obj) return;
+      for (const f of fields) {
+        const id = `tc_${section}_${f.key}`;
+        const el = document.getElementById(id);
+        if (!el) continue;
+        const v = obj[f.key];
+        if (f.type === "cb") {
+          el.checked = !!v;
+          continue;
+        }
+        if (f.type === "select") {
+          const sv = v != null && String(v) !== "" ? String(v) : (f.options && f.options[0] ? f.options[0] : "");
+          if (sv && ![...el.options].some(o => o.value === sv)) {
+            const op = document.createElement("option");
+            op.value = sv;
+            op.textContent = sv;
+            el.appendChild(op);
+          }
+          el.value = sv;
+          continue;
+        }
+        if (v === null || v === undefined) el.value = "";
+        else el.value = String(v);
+      }
+    }
+
+    async function loadTrainConfig() {
+      try {
+        const r = await fetch("/api/train-config");
+        if (!r.ok) return;
+        const j = await r.json();
+        const tcp = document.getElementById("trainConfigPath");
+        if (tcp && j.train_config_path) tcp.value = j.train_config_path;
+        const d0 = { ...(j.data || {}) };
+        if (!d0.decision_timeframe && d0.timeframe) d0.decision_timeframe = d0.timeframe;
+        if (!d0.candle_timeframe && d0.timeframe) d0.candle_timeframe = d0.timeframe;
+        applyTrainSection("data", d0, TRAIN_DATA_FIELDS);
+        const pairs = (j.data && j.data.pairs) || [];
+        const ta = document.getElementById("tc_data_pairs");
+        if (ta) ta.value = Array.isArray(pairs) ? pairs.join("\n") : "";
+        applyTrainSection("env", j.env || {}, TRAIN_ENV_FIELDS);
+        const mtf = (j.env && j.env.mtf_timeframes) || [];
+        const mtfEl = document.getElementById("tc_env_mtf_timeframes");
+        if (mtfEl) mtfEl.value = Array.isArray(mtf) ? mtf.join(", ") : "";
+        applyTrainSection("training", j.training || {}, TRAIN_TRAINING_FIELDS);
+        const ck = (j.training && j.training.checkpoint_dir) || "";
+        const ckEl = document.getElementById("trainCkptDir");
+        if (ck && ckEl) ckEl.value = ck;
+      } catch (e) {
+        console.warn("loadTrainConfig", e);
+      }
+    }
+
+    async function saveTrainConfig() {
+      const data = gatherTrainSection("data", TRAIN_DATA_FIELDS);
+      const dtf = String(data.decision_timeframe || "").trim();
+      if (dtf) data.timeframe = dtf;
+      else delete data.timeframe;
+      const ta = document.getElementById("tc_data_pairs");
+      data.pairs = (ta && ta.value || "").split("\n").map(s => s.trim()).filter(Boolean);
+      const env = gatherTrainSection("env", TRAIN_ENV_FIELDS);
+      const mtfEl = document.getElementById("tc_env_mtf_timeframes");
+      const mtf = (mtfEl && mtfEl.value || "").split(",").map(s => s.trim()).filter(Boolean);
+      env.mtf_timeframes = mtf.length ? mtf : ["1m", "15m", "1h"];
+      const training = gatherTrainSection("training", TRAIN_TRAINING_FIELDS);
+      const path = document.getElementById("trainConfigPath").value.trim();
+      if (!path) {
+        alert("请填写训练配置文件路径");
+        return;
+      }
+      const r = await fetch("/api/train-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          train_config_path: path,
+          data,
+          env,
+          training,
+        }),
+      });
+      if (!r.ok) {
+        let msg = "保存失败";
+        try {
+          const d = await r.json();
+          if (d.detail != null) msg = typeof d.detail === "string" ? d.detail : JSON.stringify(d.detail);
+        } catch (e) {}
+        alert(msg);
+        return;
+      }
+      await loadPathHistory();
+      await loadControl();
+      alert("已写入 YAML 并同步 control.json");
     }
 
     function collectPairsPayload() {
@@ -580,16 +1027,14 @@
       const pair_settings = {};
       const seen = new Set();
       document.querySelectorAll("#pairRows tr").forEach(tr => {
-        const cb = tr.querySelector(".pair-sel");
         const name = getPairValue(tr);
-        if (!cb.checked || !name) return;
+        if (!name) return;
         if (seen.has(name)) return;
         seen.add(name);
         selected.push(name);
-        const inds = [...tr.querySelectorAll(".pair-ind:checked")].map(x => x.dataset.ind);
         pair_settings[name] = {
-          candle_timeframe: tr.querySelector(".candle-tf").value,
-          indicators: inds,
+          candle_timeframe: tr.querySelector(".pair-tf").value,
+          indicators: ALL_RL_INDICATOR_IDS.slice(),
         };
       });
       return { selected_pairs: selected, pair_settings };
@@ -601,15 +1046,28 @@
       document.getElementById("modelPath").value = c.rl_model_path || "";
       document.getElementById("maxCandles").value = c.max_candles_publish ?? 200;
       document.getElementById("maxLogs").value = c.max_log_lines ?? 300;
-      document.getElementById("decisionTf").value = c.decision_timeframe || c.step_timeframe || "5m";
+      const fl = document.getElementById("rlFinetuneLogPath");
+      if (fl) fl.value = c.rl_finetune_log_path != null ? String(c.rl_finetune_log_path) : "";
+      setGlobalTfFromControl(c);
+      const owEl = document.getElementById("observationWindow");
+      if (owEl) owEl.value = c.observation_window != null ? String(c.observation_window) : "64";
       document.getElementById("initialEquity").value = c.initial_equity ?? 10000;
       document.getElementById("episodeMode").value = c.episode_mode === "loop" ? "loop" : "single";
       document.getElementById("rewardRho").value = c.reward_decay_rho ?? 1;
       syncRhoField();
+      const onorm = document.getElementById("obsNormalization");
+      if (onorm) {
+        const v = String(c.obs_normalization || "zscore").toLowerCase();
+        onorm.value = v === "minmax" ? "minmax" : "zscore";
+      }
+      const ic = document.getElementById("incClock");
+      if (ic) ic.checked = !!c.include_clock_features;
+      const ifl = document.getElementById("incFlow");
+      if (ifl) ifl.checked = !!c.include_flow_volume_features;
+      const tcp = document.getElementById("trainConfigPath");
+      if (tcp && c.train_config_path) tcp.value = c.train_config_path;
       rebuildPairRowsFromControl(c);
     }
-
-    document.getElementById("pairRows").addEventListener("change", onPairCheck);
 
     document.addEventListener("click", (e) => {
       if (!e.target.closest(".pair-combo")) {
@@ -845,6 +1303,8 @@
         <div class="metric"><div class="k">开仓占用</div><div class="v">${fmtMoney(s.open_stake_total, cur)}</div></div>
         <div class="metric"><div class="k">模型</div><div class="v" style="font-size:0.75rem">${s.model_loaded ? "已加载" : "未加载"}</div></div>
         <div class="metric"><div class="k">决策间隔</div><div class="v" style="font-size:0.75rem">${rp.decision_timeframe || rp.step_timeframe || "—"}</div></div>
+        <div class="metric"><div class="k">特征周期</div><div class="v" style="font-size:0.75rem">${rp.candle_timeframe || "—"}</div></div>
+        <div class="metric"><div class="k">观测窗口</div><div class="v">${rp.observation_window != null ? rp.observation_window : "—"} 根</div></div>
         <div class="metric"><div class="k">已选品种</div><div class="v" style="font-size:0.65rem">${selStr}</div></div>
         <div class="metric"><div class="k">初始权益</div><div class="v">${rp.initial_equity != null ? Number(rp.initial_equity).toFixed(0) : "—"}</div></div>
         <div class="metric"><div class="k">模式</div><div class="v" style="font-size:0.8rem">${modeLabel}</div></div>
@@ -882,7 +1342,7 @@
           : "";
         obsEl.innerHTML = `${stageTxt ? (`<span class="sub">${stageTxt}</span><br/>`) : ""}${bpTxt ? (`<span class="sub">${bpTxt}</span><br/>`) : ""}${cwTxt}${dbgTxt}品种 <strong>${ol.pair || "—"}</strong> · 观测窗口 ${ol.window} · 形状 [${ol.shape.join(", ")}]<br/>
           特征（前列）: ${fn}${(ol.feature_names || []).length > 6 ? "…" : ""}<br/>
-          末行 z-score 预览: [${preview.join(", ")}${(ol.last_row || []).length > 8 ? "…" : ""}]<br/>
+          末行标准化预览: [${preview.join(", ")}${(ol.last_row || []).length > 8 ? "…" : ""}]<br/>
           <span class="sub">${ol.note || ""}</span>`;
       } else {
         obsEl.textContent = "尚无观测矩阵";
@@ -961,6 +1421,7 @@
       }
       await loadPairs();
       await loadControl();
+      await loadTrainConfig();
       await refresh();
     }
 
@@ -989,11 +1450,13 @@
       } catch (e) {
         renderTrainStatus(null);
       }
+      await loadTrainLosses();
     }
 
     async function startTrain(trainMode) {
       const ckptDir = document.getElementById("trainCkptDir").value.trim();
       const resume = document.getElementById("trainResumePath").value.trim();
+      const cfgPath = document.getElementById("trainConfigPath").value.trim();
       const ctrl = buildControlPayloadOrAlert();
       if (!ctrl) return;
       const r = await fetch("/api/train/start", {
@@ -1004,6 +1467,8 @@
           train_mode: trainMode || "historical",
           train_checkpoint_dir: ckptDir,
           resume_checkpoint: resume,
+          config_path: cfgPath || undefined,
+          train_config_path: cfgPath || undefined,
         }),
       });
       if (!r.ok) {
@@ -1016,6 +1481,7 @@
         return;
       }
       renderTrainStatus(await r.json());
+      await loadTrainLosses();
       await loadPathHistory();
       await loadModels();
     }
@@ -1027,6 +1493,90 @@
         return;
       }
       renderTrainStatus(await r.json());
+      await loadTrainLosses();
+    }
+
+    async function clearTrainLogs() {
+      if (!confirm("确认清空训练日志吗？此操作不可撤销。")) return;
+      const r = await fetch("/api/train/logs/clear", { method: "POST" });
+      if (!r.ok) {
+        let msg = "清空日志失败";
+        try {
+          const d = await r.json();
+          if (d.detail != null) msg = typeof d.detail === "string" ? d.detail : JSON.stringify(d.detail);
+        } catch (e) {}
+        alert(msg);
+        return;
+      }
+      renderTrainStatus(await r.json());
+    }
+
+    async function copyTrainLogs() {
+      const txt = document.getElementById("trainLogs").textContent || "";
+      if (!txt.trim()) {
+        alert("当前没有可拷贝的训练日志");
+        return;
+      }
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(txt);
+        } else {
+          const ta = document.createElement("textarea");
+          ta.value = txt;
+          ta.style.position = "fixed";
+          ta.style.left = "-9999px";
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        }
+        alert("训练日志已拷贝到剪贴板");
+      } catch (e) {
+        alert("拷贝失败，请手动选择日志内容复制");
+      }
+    }
+
+    async function copyRuntimeLogs() {
+      const txt = document.getElementById("logs").textContent || "";
+      if (!txt.trim()) {
+        alert("当前没有可拷贝的运行日志");
+        return;
+      }
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(txt);
+        } else {
+          const ta = document.createElement("textarea");
+          ta.value = txt;
+          ta.style.position = "fixed";
+          ta.style.left = "-9999px";
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        }
+        alert("运行日志已拷贝到剪贴板");
+      } catch (e) {
+        alert("拷贝失败，请手动选择日志内容复制");
+      }
+    }
+
+    async function clearRuntimeLogs() {
+      if (!confirm("确认清空运行日志吗？将写入 state.json（策略下次推送会重新累积）。")) return;
+      const r = await fetch("/api/runtime/logs/clear", { method: "POST" });
+      if (!r.ok) {
+        let msg = "清空运行日志失败";
+        try {
+          const d = await r.json();
+          if (d.detail != null) msg = typeof d.detail === "string" ? d.detail : JSON.stringify(d.detail);
+        } catch (e) {}
+        alert(msg);
+        return;
+      }
+      document.getElementById("logs").textContent = "";
+      await refresh();
     }
 
     function buildControlPayloadOrAlert() {
@@ -1044,16 +1594,20 @@
       const names = [];
       for (const tr of rows) {
         const v = getPairValue(tr);
-        if (tr.querySelector(".pair-sel").checked) {
-          if (!v) {
-            alert("已勾选的交易对须选择具体品种");
-            return null;
-          }
-          if (names.includes(v)) {
-            alert("交易对不能重复: " + v);
-            return null;
-          }
-          names.push(v);
+        if (!v) continue;
+        if (names.includes(v)) {
+          alert("交易对不能重复: " + v);
+          return null;
+        }
+        names.push(v);
+      }
+      const owRaw = document.getElementById("observationWindow");
+      let observation_window = 64;
+      if (owRaw && owRaw.value !== "") {
+        observation_window = parseInt(owRaw.value, 10);
+        if (!Number.isFinite(observation_window) || observation_window < 20 || observation_window > 512) {
+          alert("观测窗口须在 20–512 之间的整数");
+          return null;
         }
       }
       const pp = collectPairsPayload();
@@ -1062,9 +1616,17 @@
         max_candles_publish: parseInt(document.getElementById("maxCandles").value, 10),
         max_log_lines: parseInt(document.getElementById("maxLogs").value, 10),
         decision_timeframe: document.getElementById("decisionTf").value.trim(),
+        step_timeframe: document.getElementById("decisionTf").value.trim(),
+        candle_timeframe: (document.getElementById("candleTf") && document.getElementById("candleTf").value.trim()) || "5m",
+        observation_window,
         initial_equity: eq,
         episode_mode: document.getElementById("episodeMode").value,
         reward_decay_rho: Number.isFinite(rho) ? rho : 1,
+        obs_normalization: document.getElementById("obsNormalization").value,
+        include_clock_features: !!(document.getElementById("incClock") && document.getElementById("incClock").checked),
+        include_flow_volume_features: !!(document.getElementById("incFlow") && document.getElementById("incFlow").checked),
+        train_config_path: (document.getElementById("trainConfigPath") && document.getElementById("trainConfigPath").value.trim()) || undefined,
+        rl_finetune_log_path: (document.getElementById("rlFinetuneLogPath") && document.getElementById("rlFinetuneLogPath").value.trim()) || "",
         selected_pairs: pp.selected_pairs,
         pair_settings: pp.pair_settings,
       };
@@ -1081,24 +1643,33 @@
       if (!p) return;
       const n = (p.selected_pairs || []).length;
       if (n === 0) {
-        if (!confirm("当前未勾选任何交易对：K 线将不会显示。建议先添加行、勾选品种后再启动。仍要仅开启 RL 开关吗？")) {
+        if (!confirm("当前未添加任何交易对：K 线将不会显示。建议先添加行并选择品种后再启动。仍要仅开启 RL 开关吗？")) {
           return;
         }
       }
       postControl({ ...p, agent_enabled: true });
     };
     document.getElementById("btnStop").onclick = () => postControl({ agent_enabled: false });
+    document.getElementById("btnTrainConfigReload").onclick = () => loadTrainConfig();
+    document.getElementById("btnTrainConfigSave").onclick = () => saveTrainConfig();
     document.getElementById("btnTrainStartHist").onclick = () => startTrain("historical");
     document.getElementById("btnTrainStartLive").onclick = () => startTrain("live");
     document.getElementById("btnTrainStop").onclick = () => stopTrain();
     document.getElementById("btnTrainRefresh").onclick = () => loadTrainStatus();
+    document.getElementById("btnTrainClearLogs").onclick = () => clearTrainLogs();
+    document.getElementById("btnTrainCopyLogs").onclick = () => copyTrainLogs();
+    document.getElementById("btnRuntimeClearLogs").onclick = () => clearRuntimeLogs();
+    document.getElementById("btnRuntimeCopyLogs").onclick = () => copyRuntimeLogs();
     document.getElementById("episodeMode").addEventListener("change", syncRhoField);
 
+    initGlobalTfSelects();
+    renderTrainConfigSchema();
     (async () => {
       await loadPathHistory();
       await loadModels();
       await loadPairs();
       await loadControl();
+      await loadTrainConfig();
       await refresh();
       await loadTrainStatus();
       setInterval(refresh, 2500);

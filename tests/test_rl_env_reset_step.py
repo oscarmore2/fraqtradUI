@@ -52,6 +52,28 @@ def test_env_reset_step_shape():
     assert not term
 
 
+def test_env_clock_and_flow_expands_obs():
+    df, pairs = synthetic_multi_pair_ohlcv(n_bars=200, pairs=("XAU/USDT:USDT",), seed=0)
+    cfg = EnvConfig(
+        pairs=pairs,
+        window=16,
+        initial_equity=10_000.0,
+        stake_fraction=0.05,
+        leverage_bins=3,
+        include_indicators=False,
+        include_clock_features=True,
+        include_flow_volume_features=True,
+        random_start=False,
+        seed=0,
+    )
+    env = FuturesPortfolioEnv(df, pairs, cfg)
+    obs, _ = env.reset(seed=0)
+    # 每 bar: OHLCV(5) + buy+sell(2) + clock(6) = 13；+ account 4
+    assert env._n_feat_per_bar == 13
+    assert obs.shape == (cfg.window * 13 + 4,)
+    assert obs.shape == env.observation_space.shape
+
+
 def test_open_pays_taker_fee():
     df, pairs = synthetic_multi_pair_ohlcv(n_bars=200, pairs=("XAU/USDT:USDT",), seed=1)
     cfg = EnvConfig(
@@ -191,3 +213,112 @@ def test_level_b_ttl_expire_refunds_margin():
     env.step(np.array([0, 0, 0, 0], dtype=np.int64))
     assert len(env._pending_limits) == 0
     assert abs(env._free_collateral - free_after_reset) < 1e-4
+
+
+def test_continuous_bracket_action_space_single_pair():
+    from rl_agent.config import continuous_bracket_flat_dim
+
+    df, pairs = synthetic_multi_pair_ohlcv(
+        n_bars=200, pairs=("XAU/USDT:USDT",), seed=0
+    )
+    cfg = EnvConfig(
+        pairs=pairs,
+        window=32,
+        include_indicators=False,
+        random_start=False,
+        seed=0,
+        action_kind="continuous_bracket",
+        execution_model="level_a",
+    )
+    env = FuturesPortfolioEnv(df, pairs, cfg)
+    assert continuous_bracket_flat_dim(1) == 3
+    assert env.action_space.shape == (3,)
+    env.reset(seed=0)
+    a = np.array([0.5, 0.0, 0.0], dtype=np.float32)
+    obs2, _r, term, trunc, _ = env.step(a)
+    assert obs2.shape == env.observation_space.shape
+    assert not term
+
+
+def test_continuous_bracket_action_space_two_pairs():
+    df, pairs = synthetic_multi_pair_ohlcv(
+        n_bars=200, pairs=("XAU/USDT:USDT", "ETH/USDT:USDT"), seed=0
+    )
+    cfg = EnvConfig(
+        pairs=pairs,
+        window=32,
+        include_indicators=False,
+        random_start=False,
+        seed=0,
+        action_kind="continuous_bracket",
+        execution_model="level_a",
+    )
+    env = FuturesPortfolioEnv(df, pairs, cfg)
+    assert env.action_space.shape == (6,)
+
+
+def test_continuous_bracket_rejects_level_b():
+    df, pairs = synthetic_multi_pair_ohlcv(
+        n_bars=200, pairs=("XAU/USDT:USDT",), seed=0
+    )
+    cfg = EnvConfig(
+        pairs=pairs,
+        window=32,
+        include_indicators=False,
+        random_start=False,
+        seed=0,
+        action_kind="continuous_bracket",
+        execution_model="level_b",
+    )
+    with pytest.raises(ValueError, match="continuous_bracket"):
+        FuturesPortfolioEnv(df, pairs, cfg)
+
+
+def test_reward_basis_trade_close_realized_sparse():
+    """无平仓步主奖励为 0；平仓步主奖励为已实现净盈亏（含开平手续费）。"""
+    df, pairs = synthetic_multi_pair_ohlcv(
+        n_bars=200, pairs=("XAU/USDT:USDT",), seed=1
+    )
+    cfg = EnvConfig(
+        pairs=pairs,
+        window=16,
+        initial_equity=50_000.0,
+        stake_fraction=0.2,
+        leverage_bins=2,
+        taker_fee_bps=5.0,
+        reward_basis="trade_close_realized",
+        reward_risk_mode="standard",
+        include_indicators=False,
+        random_start=False,
+        seed=0,
+    )
+    env = FuturesPortfolioEnv(df, pairs, cfg)
+    env.reset(seed=0)
+    _o, r_open, *_rest = env.step(np.array([1, 0, 1, 0], dtype=np.int64))
+    assert abs(float(r_open)) < 1e-6
+    _o, r_hold, *_rest2 = env.step(np.array([0, 0, 0, 0], dtype=np.int64))
+    assert abs(float(r_hold)) < 1e-6
+    _o, r_close, _t, _tr, info = env.step(
+        np.array([3, 0, 0, 0], dtype=np.int64)
+    )
+    tnet = float(info.get("trade_close_pnl_net", 0.0))
+    assert tnet != 0.0
+    assert abs(float(r_close) - float(info.get("reward_pre_norm", 0.0))) < 1e-5
+    assert abs(float(info.get("raw_reward", 0.0)) - tnet) < 1e-5
+
+
+def test_reward_basis_trade_close_requires_equity_delta():
+    df, pairs = synthetic_multi_pair_ohlcv(
+        n_bars=80, pairs=("XAU/USDT:USDT",), seed=0
+    )
+    cfg = EnvConfig(
+        pairs=pairs,
+        window=16,
+        reward_basis="trade_close_realized",
+        reward_type="log_equity_delta",
+        include_indicators=False,
+        random_start=False,
+        seed=0,
+    )
+    with pytest.raises(ValueError, match="trade_close_realized"):
+        FuturesPortfolioEnv(df, pairs, cfg)

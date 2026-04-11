@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
-# 创建/校验双环境：
-# - 交易环境: vn_freq（已有）
-# - 训练环境: vn_freq_rl（新建）
+# 单环境初始化：在 **一个** Conda 环境中安装 Freqtrade（可编辑）+ RL + 控制台依赖。
 #
 # 用法:
 #   bash scripts/setup_dual_env.sh
 # 可选环境变量:
-#   VN_FREQ_TRADE_ENV=vn_freq
-#   VN_FREQ_TRAIN_ENV=vn_freq_rl
-#   VN_FREQ_TRAIN_PY=3.11
+#   VN_FREQ_CONDA_ENV=vn_freq
+#   VN_FREQ_PYTHON=3.11
 
 set -euo pipefail
 
@@ -18,50 +15,43 @@ cd "$ROOT"
 # shellcheck disable=SC1091
 . "${ROOT}/scripts/load_conda.sh"
 
-if ! load_conda_if_needed; then
-  echo "错误: 找不到 conda，请先安装 Miniconda/Anaconda。" >&2
+if ! load_conda_if_needed || ! command -v conda >/dev/null 2>&1; then
+  echo "错误: 找不到 conda。" >&2
   exit 1
 fi
 
-if ! command -v conda >/dev/null 2>&1; then
-  echo "错误: conda 命令不可用。" >&2
-  exit 1
+ENV_NAME="${VN_FREQ_CONDA_ENV:-vn_freq}"
+PY_VER="${VN_FREQ_PYTHON:-3.11}"
+
+echo "== VN-Freq 单环境初始化 =="
+echo "环境名: ${ENV_NAME}"
+echo "Python: ${PY_VER}"
+echo "  当前 shell: uname -m -> $(uname -m)"
+if [ "$(uname -m)" = "arm64" ]; then
+  echo "  提示: Apple Silicon 请使用 arm64 版 Miniforge，避免 Rosetta 下 torch>=2.3 无法安装。"
 fi
-
-TRADE_ENV="${VN_FREQ_TRADE_ENV:-vn_freq}"
-TRAIN_ENV="${VN_FREQ_TRAIN_ENV:-vn_freq_rl}"
-TRAIN_PY="${VN_FREQ_TRAIN_PY:-3.11}"
-
-echo "== 双环境初始化 =="
-echo "交易环境: ${TRADE_ENV}"
-echo "训练环境: ${TRAIN_ENV}"
-echo "训练 Python: ${TRAIN_PY}"
 echo
 
-if conda env list | awk '{print $1}' | awk 'NR>2' | grep -qx "${TRAIN_ENV}"; then
-  echo "[1/4] 训练环境已存在: ${TRAIN_ENV}"
+if conda env list | awk '{print $1}' | awk 'NR>2' | grep -qx "${ENV_NAME}"; then
+  echo "[1/3] 环境已存在: ${ENV_NAME}"
 else
-  echo "[1/4] 创建训练环境: ${TRAIN_ENV}"
-  conda create -y -n "${TRAIN_ENV}" "python=${TRAIN_PY}" pip
+  echo "[1/3] 创建环境: ${ENV_NAME}"
+  conda create -y -n "${ENV_NAME}" "python=${PY_VER}" pip
 fi
 
-echo "[2/4] 安装训练依赖到 ${TRAIN_ENV}"
-conda run -n "${TRAIN_ENV}" python -m pip install --upgrade pip setuptools wheel
-conda run -n "${TRAIN_ENV}" python -m pip install --upgrade --upgrade-strategy only-if-needed -r rl_agent/requirements-rl.txt
+PY_ARCH="$(conda run -n "${ENV_NAME}" python -c "import platform; print(platform.machine())" 2>/dev/null || echo "unknown")"
+echo "  Python platform.machine() -> ${PY_ARCH}"
 
-echo "[3/4] 安装控制台依赖到 ${TRADE_ENV}（若已安装会跳过）"
-conda run -n "${TRADE_ENV}" python -m pip install --upgrade --upgrade-strategy only-if-needed -r rl_agent/requirements-dashboard.txt
+echo "[2/3] 安装项目依赖（requirements.txt + rl_agent/requirements-rl.txt）"
+conda run -n "${ENV_NAME}" python -m pip install --upgrade pip setuptools wheel
+conda run -n "${ENV_NAME}" python -m pip install --upgrade --upgrade-strategy only-if-needed -r "${ROOT}/requirements.txt"
+conda run -n "${ENV_NAME}" python -m pip install --upgrade --upgrade-strategy only-if-needed -r "${ROOT}/rl_agent/requirements-rl.txt"
 
-echo "[4/4] 基本验证"
-conda run -n "${TRADE_ENV}" python -c "import numpy; print('trade_env numpy=', numpy.__version__)"
-conda run -n "${TRAIN_ENV}" python -c "import numpy, gymnasium, stable_baselines3; print('train_env ok numpy=', numpy.__version__)"
+echo "[3/3] 验证"
+conda run -n "${ENV_NAME}" python -c "import numpy, freqtrade, fastapi, stable_baselines3, gymnasium; print('ok numpy=', numpy.__version__)"
 
-CONDA_BASE="$(conda info --base)"
-TRAIN_PY_BIN="${CONDA_BASE}/envs/${TRAIN_ENV}/bin/python"
-echo
-echo "完成。训练解释器路径:"
-echo "  ${TRAIN_PY_BIN}"
-echo
-echo "下一步:"
-echo "  1) 如需修复旧环境: bash scripts/restore_trade_env.sh"
-echo "  2) 双环境启动: bash start_rl_dual_stack.sh"
+echo ""
+echo "完成。启动:"
+echo "  bash start_rl_stack.sh"
+echo "  或后台: bash start_rl_dual_daemon.sh"
+echo "修复与 freqtrade 钉选漂移时可: bash scripts/restore_trade_env.sh"

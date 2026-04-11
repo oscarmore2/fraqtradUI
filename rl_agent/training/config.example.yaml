@@ -6,7 +6,12 @@ data:
   exchange: binance
   pairs:
     - XAU/USDT:USDT
-  timeframe: 5m
+  # 决策步进（细）与特征 K 线（粗）可分离；相等时退化为单周期。
+  # 双周期须本地有 decision 周期 feather；粗周期特征由细周期在内存中聚合成「进行中」棒，无需单独 candle feather。
+  decision_timeframe: 1m
+  candle_timeframe: 5m
+  # 可选：比 decision 更细的观察步长（如 10s）。不下载新数据，在相邻原生 K 线间插入行，OHLC 前向填充、*__volume_exec 置 0。
+  # observation_step: 10s
   # 无本地 feather 时可 true（仅冒烟，不用于严肃训练）
   use_synthetic: false
   synthetic_bars: 800
@@ -20,20 +25,74 @@ env:
   leverage_bins: 5
   maker_fee_bps: 2.0
   taker_fee_bps: 5.0
+  # 加密实盘建议 >0（如 1–5）；训练与推理需一致
+  slippage_bps: 0.0
   episode_mode: single
   reward_decay_rho: 1.0
   reward_type: equity_delta
-  reward_clip: null
+  # 建议 1.0：将每步 reward 限制在 [-1,1]，显著缓和 PPO value loss / critic 爆炸（null=不裁剪）
+  reward_clip: 1.0
+  # 滑动 mean/std 标准化后再做 reward_clip；与 vec_normalize.norm_reward 可二选一或叠加（叠加需谨慎）
+  reward_running_norm: false
+  reward_norm_ema_alpha: 0.05
+  reward_norm_eps: 1.0e-8
+  reward_norm_reset_each_episode: false
+  # 以下为可选奖励塑形（默认 0=关闭）。建议先小系数试训再调。
+  # 回撤惩罚（每步）：coef * (peak_equity - equity) / peak_equity
+  reward_drawdown_penalty_coef: 0.0
+  # 有持仓时每步占用成本：equity * (bps/1e4)
+  reward_position_carry_bps: 0.0
+  # 盈利平仓：额外 +coef * pnl / 持仓bar数（越快赚到同等利润越好）
+  reward_win_time_efficiency_coef: 0.0
+  # 亏损平仓：额外 -coef * |pnl| / 持仓bar数（同等亏损越快实现惩罚越大）
+  reward_loss_fast_penalty_coef: 0.0
+  # --- 风险调整奖励（reward_type 须为 equity_delta）---
+  # standard | pnl_minus_drawdown | sortino_step | diff_sharpe_step
+  reward_risk_mode: standard
+  risk_lambda_dd: 1.0
+  risk_lambda_bear_multiplier: 1.5
+  bear_regime_lookback: 20
+  bear_regime_log_return_threshold: 0.0
+  regime_reference_pair_index: 0
+  sortino_window: 20
+  diff_sharpe_ema_alpha: 0.05
+  bull_hold_reward_bps: 0.0
+  bear_hold_long_penalty_bps: 0.0
+  bear_close_long_bonus: 0.0
+  reward_trade_close_only: false
+  # equity_step | trade_close_realized（后者仅平仓步用已实现净盈亏，须 reward_type=equity_delta）
+  reward_basis: equity_step
+  take_profit_pct: null
+  stop_loss_pct: null
+  reward_take_profit_bonus: 0.0
+  reward_stop_loss_penalty: 0.0
   max_episode_steps: null
   include_indicators: true
+  # 每根 K 追加 6 维 UTC 时间（时 / 星期 / 月内日的 sin/cos）
+  include_clock_features: false
+  # 每品种 buy_vol / sell_vol：feather 有 buy_volume 时优先，否则用 OHLC 近似拆 volume
+  include_flow_volume_features: false
+  # 观测窗口内标准化：zscore | minmax（须与实盘 control.json 一致）
+  obs_normalization: zscore
+  # 更高周期 RSI/logret（需 datadir 下有对应周期 feather；缺文件则特征为 0）
+  mtf_timeframes: ["1m", "15m", "1h"]
   random_start: true
+  # discrete | continuous_bracket；后者为 Box(-1,1)^(3×N)，顺序 [p,tp,sl] 按品种展平；单品种时 N=1 → 3 维
+  action_kind: discrete
+  continuous_position_deadzone: 0.05
+  continuous_tp_sl_max_pct: 0.2
   # Level B：限价挂单（上一根 close ± 档位×ATR；后续 K 线 high/low 触及则 maker 成交；TTL 过期撤单）
+  # continuous_bracket 仅支持 level_a
   execution_model: level_a
   limit_offset_bins: 5
   order_ttl_bars: 3
 
 training:
   algorithm: PPO
+  # 训练轮数：每轮重新创建 PPO（与 VecNormalize），仅 epoch 0 使用 resume_path；适合同一批 K 线反复多遍、减轻 MLP 单次过数据的局限
+  epochs: 1
+  # 每轮采样步数；不填则每轮使用 total_timesteps
+  timesteps_per_epoch: null
   total_timesteps: 50000
   learning_rate: 0.0003
   n_steps: 2048
@@ -42,4 +101,14 @@ training:
   checkpoint_dir: rl_agent/training/checkpoints
   save_freq: 10000
   vec_normalize: false
+  # 仅当 vec_normalize: true 时生效；SB3 对 return 做滑动标准化后再 clip（常用 1~10）
+  vec_normalize_clip_reward: 10.0
+  # 网页仪表盘 PPO 损失曲线（SB3 train/*）；开始训练时会覆盖写入，除非 loss_log_append: true
+  loss_log_path: user_data/rl_dashboard/train_losses.json
+  loss_log_append: false
+  loss_log_max_points: 12000
+  # --- 续训微调（方案 C）：完成预训练后，将 resume_path 指向 ppo_futures_final.zip（或某 epoch 的 *_final.zip）
+  # 并建议使用 rl_agent/training/config.finetune.example.yaml；train_ppo 会在加载 checkpoint 时 learn(reset_num_timesteps=false)。
+  # continue_learning: 仅文档提示；续训行为由 resume_path 是否存在决定。未设 resume 时若误开 continue_learning 会警告。
   resume_path: null
+  continue_learning: false

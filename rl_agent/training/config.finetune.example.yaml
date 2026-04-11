@@ -1,0 +1,90 @@
+# 方案 C：在预训练 checkpoint 上续训微调（复制为 config.finetune.yaml 并改路径）
+# 预训练：PYTHONPATH=. python -m rl_agent.training.train_ppo --config rl_agent/training/config.yaml
+# 微调（新数据时段可更新 data/datadir 下 feather 后执行）：
+#   PYTHONPATH=. python -m rl_agent.training.train_ppo --config rl_agent/training/config.finetune.yaml
+#
+# 须与预训练保持一致的项：data.pairs、decision_timeframe、candle_timeframe、env 观测/动作空间相关字段。
+# 典型调整：更小的 total_timesteps、更低的 learning_rate；resume_path 指向预训练产物。
+
+data:
+  datadir: user_data/data
+  exchange: binance
+  pairs:
+    - XAU/USDT:USDT
+  decision_timeframe: 1m
+  candle_timeframe: 5m
+  use_synthetic: false
+  synthetic_bars: 800
+
+env:
+  window: 64
+  initial_equity: 10000.0
+  stake_fraction: 0.1
+  leverage_min: 1.0
+  leverage_max: 10.0
+  leverage_bins: 5
+  maker_fee_bps: 2.0
+  taker_fee_bps: 5.0
+  slippage_bps: 0.0
+  episode_mode: single
+  reward_decay_rho: 1.0
+  reward_type: equity_delta
+  reward_clip: 1.0
+  reward_running_norm: false
+  reward_norm_ema_alpha: 0.05
+  reward_norm_eps: 1.0e-8
+  reward_norm_reset_each_episode: false
+  reward_drawdown_penalty_coef: 0.0
+  reward_position_carry_bps: 0.0
+  reward_win_time_efficiency_coef: 0.0
+  reward_loss_fast_penalty_coef: 0.0
+  reward_risk_mode: standard
+  risk_lambda_dd: 1.0
+  risk_lambda_bear_multiplier: 1.5
+  bear_regime_lookback: 20
+  bear_regime_log_return_threshold: 0.0
+  regime_reference_pair_index: 0
+  sortino_window: 20
+  diff_sharpe_ema_alpha: 0.05
+  bull_hold_reward_bps: 0.0
+  bear_hold_long_penalty_bps: 0.0
+  bear_close_long_bonus: 0.0
+  reward_trade_close_only: false
+  reward_basis: equity_step
+  take_profit_pct: null
+  stop_loss_pct: null
+  reward_take_profit_bonus: 0.0
+  reward_stop_loss_penalty: 0.0
+  max_episode_steps: null
+  include_indicators: true
+  include_clock_features: false
+  include_flow_volume_features: false
+  obs_normalization: zscore
+  mtf_timeframes: ["1m", "15m", "1h"]
+  random_start: true
+  action_kind: discrete
+  continuous_position_deadzone: 0.05
+  continuous_tp_sl_max_pct: 0.2
+  execution_model: level_a
+  limit_offset_bins: 5
+  order_ttl_bars: 3
+
+training:
+  algorithm: PPO
+  epochs: 1
+  timesteps_per_epoch: null
+  total_timesteps: 20000
+  learning_rate: 0.0001
+  n_steps: 2048
+  batch_size: 64
+  seed: 42
+  checkpoint_dir: rl_agent/training/checkpoints
+  save_freq: 5000
+  vec_normalize: false
+  vec_normalize_clip_reward: 10.0
+  loss_log_path: user_data/rl_dashboard/train_losses_finetune.json
+  loss_log_append: true
+  loss_log_max_points: 12000
+  # 相对于仓库根目录，或绝对路径
+  resume_path: rl_agent/training/checkpoints/ppo_futures_final.zip
+  continue_learning: true
