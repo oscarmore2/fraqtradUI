@@ -31,3 +31,15 @@ def timeframe_to_minutes(tf: str) -> float:
     if unit in ("s", "sec", "second", "seconds"):
         return num / 60.0
     return 5.0
+
+
+def native_ohlcv_timeframe_for_feather(decision_tf: str) -> tuple[str, bool]:
+    """
+    Freqtrade / 常见交易所仅提供分钟及以上 OHLCV；亚分钟决策（如 10s）无对应 feather。
+    返回 (用于 load/download 的周期, 是否应将原字符串写入 observation_step)。
+    """
+    d = str(decision_tf or "").strip() or "5m"
+    minutes = timeframe_to_minutes(d)
+    if 0 < minutes < 1.0:
+        return "1m", True
+    return d, False

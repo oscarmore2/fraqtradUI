@@ -38,8 +38,10 @@ echo "VN-Freq(Debian): 启动机器人"
 echo "  目录: $ROOT"
 echo "  环境: $ENV_NAME"
 echo "  配置: $CONFIG"
+echo "  PYTHONPATH: $ROOT（RlSarStrategy / rl_agent）"
 echo ""
 
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 if conda run --help 2>/dev/null | grep -q no-capture-output; then
   exec conda run --no-capture-output -n "$ENV_NAME" freqtrade trade -c "$CONFIG"
 else

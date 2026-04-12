@@ -20,5 +20,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
+rem RlSarStrategy 需从仓库根导入 rl_agent
+set "PYTHONPATH=%CD%"
 conda run -n "%ENV_NAME%" freqtrade trade -c "%CONFIG%"
 exit /b %ERRORLEVEL%

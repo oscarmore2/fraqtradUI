@@ -347,6 +347,49 @@ class FuturesPortfolioEnv(gym.Env):
         pend_m = sum(p.margin for p in self._pending_limits.values())
         return float(self._free_collateral + locked + pend_m + u)
 
+    def get_account_snapshot(self) -> dict[str, Any]:
+        """
+        供训练回调读取：当前模拟账户权益、持仓明细与相对初始权益的盈亏。
+        使用当前 ``_cursor`` 行做标记价（与 step 内一致）。
+        """
+        if self._n <= 0:
+            return {"error": "empty_dataframe"}
+        row = self._df.iloc[min(self._cursor, self._n - 1)]
+        eq = float(self._equity(row))
+        init = float(self._initial_equity)
+        pnl = eq - init
+        pnl_pct = (eq / init - 1.0) * 100.0 if init > 1e-12 else 0.0
+        unreal = float(self._unrealized_total(row))
+        positions: dict[str, Any] = {}
+        for pid, pos in self._positions.items():
+            pk = self._pair_keys[pid] if 0 <= pid < len(self._pair_keys) else str(pid)
+            prefix = self._col_prefix[pid]
+            mark = float(row[self._cx(prefix, "close")])
+            q = float(pos["qty"])
+            entry = float(pos["entry"])
+            positions[pk] = {
+                "qty": q,
+                "side": "long" if q > 0 else ("short" if q < 0 else "flat"),
+                "entry": entry,
+                "mark": mark,
+                "margin": float(pos.get("margin", 0.0)),
+                "leverage": float(pos.get("leverage", 1.0)),
+                "unrealized_pnl": float(q * (mark - entry)),
+            }
+        return {
+            "equity": eq,
+            "initial_equity": init,
+            "pnl": pnl,
+            "pnl_pct": pnl_pct,
+            "unrealized_total": unreal,
+            "n_open_positions": len(self._positions),
+            "n_pending_limits": len(self._pending_limits),
+            "refill_count": int(self._refill_count),
+            "cursor": int(self._cursor),
+            "episode_step_count": int(self._episode_step_count),
+            "positions": positions,
+        }
+
     def _unrealized_total(self, mark_row: pd.Series) -> float:
         total = 0.0
         for i, pos in self._positions.items():

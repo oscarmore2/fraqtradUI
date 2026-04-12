@@ -8,6 +8,7 @@ RL 策略骨架：可从 checkpoint 加载 Stable-Baselines3 模型（若已安�
 from __future__ import annotations
 
 from pathlib import Path
+from time import time as wall_time
 from typing import Any
 
 import numpy as np
@@ -22,17 +23,25 @@ from rl_dashboard import (
     append_rl_finetune_log_line,
     chart_frame_n,
     indicator_overlays_from_tail,
+    load_train_yaml_raw,
     slice_chart_tail,
     timeframe_to_seconds,
 )
+from rl_agent.config import EnvConfig
 from rl_agent.data.indicators import rsi as rsi_fn
+from rl_agent.observation.train_aligned_obs import (
+    build_train_aligned_obs_vector,
+    map_continuous_bracket_to_signals,
+    map_discrete_action_to_signals,
+    mtf_suffix_columns,
+)
+from rl_agent.training.env_yaml import build_env_config_from_train_yaml_dict
 
 from rl_indicators import (
     KNOWN_INDICATOR_IDS,
     apply_indicators,
     build_observation_matrix,
     indicator_feature_columns,
-    mtf_rl_column_names,
 )
 
 
@@ -65,6 +74,23 @@ class RlSarStrategy(IStrategy):
         self._decision_cycle_ts: int | None = None
         self._bootstrap_observation_done: bool = False
         self._last_observation_ts: int | None = None
+        self._subminute_process_warned: bool = False
+        self._rl_obs_by_pair: dict[str, np.ndarray] = {}
+        self._rl_pending_exit_long: bool = False
+        self._rl_pending_exit_short: bool = False
+        self._rl_multi_pair_warned: bool = False
+
+    def _dashboard_synced_env_cfg(
+        self, control: dict[str, Any], raw_train: dict[str, Any]
+    ) -> EnvConfig:
+        """控制台字段覆盖训练 YAML 中与观测相关的项。"""
+        ecfg = build_env_config_from_train_yaml_dict(raw_train)
+        ecfg.include_clock_features = bool(control.get("include_clock_features"))
+        ecfg.include_flow_volume_features = bool(
+            control.get("include_flow_volume_features")
+        )
+        ecfg.obs_normalization = str(control.get("obs_normalization") or "zscore")
+        return ecfg
 
     def informative_pairs(self):
         """为 MTF 合并加载更高周期 K 线（Freqtrade 禁止将更快周期 merge 进更慢主周期）。"""
@@ -239,32 +265,53 @@ class RlSarStrategy(IStrategy):
             self._dash.log(
                 "提示: decision_timeframe 不应长于策略主周期（RlSarStrategy.timeframe / freqtrade 主 K 线）。"
             )
+        # 决策间隔短于主 K 线时，K 线 date 在分钟内不变，须用墙上时钟节拍；且须 process_only_new_candles=false 才会在 K 线之间反复进入本函数
+        use_wall_pace = dec_sec < base_sec
+        if use_wall_pace and self.process_only_new_candles and not self._subminute_process_warned:
+            self._subminute_process_warned = True
+            self._dash.log(
+                "提示: decision_timeframe 短于主 K 线周期时，请在 user_data/config.json 设置 "
+                "\"process_only_new_candles\": false（否则无法在两根 K 线之间按秒级节拍触发策略）。"
+            )
+        tick_wall = int(wall_time())
+        if use_wall_pace:
+            tick = tick_wall
+            cycle_id = tick // dec_sec
+        else:
+            tick = cur_ts
+            cycle_id = cur_ts
+
         decision_due = False
         decision_reason = ""
-        if cur_ts is None:
+        if tick is None:
             decision_due = True
             decision_reason = "当前K线时间戳缺失，放行本次观察"
         elif self._decision_anchor_ts is None:
-            self._decision_anchor_ts = cur_ts
-            self._decision_cycle_ts = cur_ts
+            self._decision_anchor_ts = tick
+            self._decision_cycle_ts = cycle_id
             decision_due = True
             decision_reason = "首次决策周期"
-        elif self._decision_cycle_ts is not None and cur_ts == self._decision_cycle_ts:
+        elif (
+            self._decision_cycle_ts is not None
+            and cycle_id is not None
+            and cycle_id == self._decision_cycle_ts
+        ):
             decision_due = True
             decision_reason = "同一决策周期内多交易对刷新"
-        elif cur_ts - self._decision_anchor_ts >= dec_sec:
-            self._decision_anchor_ts = cur_ts
-            self._decision_cycle_ts = cur_ts
+        elif tick - self._decision_anchor_ts >= dec_sec:
+            self._decision_anchor_ts = tick
+            self._decision_cycle_ts = cycle_id
             decision_due = True
             decision_reason = "达到决策步长，进入新周期"
         else:
-            wait_left = dec_sec - (cur_ts - self._decision_anchor_ts)
+            wait_left = dec_sec - (tick - self._decision_anchor_ts)
             decision_due = False
             decision_reason = f"未到决策步长，剩余约 {max(wait_left, 0)} 秒"
 
         pre_obs_layer: dict[str, Any] | None = None
 
         if selected and pair not in selected:
+            self._rl_obs_by_pair.pop(pair, None)
             df_rl = dataframe
             overlays: dict[str, list[dict[str, Any]]] = {}
             obs_layer: dict[str, Any] = {
@@ -274,6 +321,7 @@ class RlSarStrategy(IStrategy):
                 "reason": "未在控制台所选交易对中",
             }
         elif not decision_due:
+            self._rl_obs_by_pair.pop(pair, None)
             df_rl = dataframe
             overlays = {}
             obs_layer = {
@@ -312,7 +360,16 @@ class RlSarStrategy(IStrategy):
                 if col in df_work.columns:
                     df_work[x] = df_work[col]
             df_rl = apply_indicators(df_work, inds)
-            for tf in ("1m", "15m", "1h"):
+            raw_train = load_train_yaml_raw(self.config, self._repo_root())
+            env_yaml = raw_train.get("env") or {}
+            mtf_tfs = tuple(
+                str(x).strip()
+                for x in (env_yaml.get("mtf_timeframes") or [])
+                if str(x).strip()
+            )
+            if not mtf_tfs:
+                mtf_tfs = ("1m", "15m", "1h")
+            for tf in mtf_tfs:
                 rsi_c = f"rl__mtf_{tf}_rsi_14"
                 lr_c = f"rl__mtf_{tf}_logret_1"
                 if f"close_{tf}" in df_rl.columns:
@@ -377,9 +434,9 @@ class RlSarStrategy(IStrategy):
             if df_rl is not None and len(df_rl) > 0:
                 window = min(window, len(df_rl))
             base_cols = ["open", "high", "low", "close", "volume"]
+            ind_cols = indicator_feature_columns(inds) + mtf_suffix_columns(mtf_tfs)
             if inc_flow:
-                base_cols = base_cols + ["rl__buy_vol", "rl__sell_vol"]
-            ind_cols = indicator_feature_columns(inds) + mtf_rl_column_names()
+                ind_cols = ind_cols + ["rl__buy_vol", "rl__sell_vol"]
             norm_mode = str(c.get("obs_normalization") or "zscore")
             mat, names = build_observation_matrix(
                 df_rl,
@@ -436,6 +493,63 @@ class RlSarStrategy(IStrategy):
                     "K 线推送窗口与图表、指标为同一滑动 n 根，每步观测后整窗刷新。"
                 ),
             }
+            if en and self._rl_model is not None:
+                train_pairs = list((raw_train.get("data") or {}).get("pairs") or [])
+                if len(train_pairs) != 1:
+                    if not self._rl_multi_pair_warned:
+                        self._rl_multi_pair_warned = True
+                        self._dash.log(
+                            "RL 推理当前仅支持 train.config.yaml 中 data.pairs 仅含 1 个品种；"
+                            f"当前 {len(train_pairs)} 个，已跳过 predict。"
+                        )
+                elif train_pairs[0] == pair:
+                    ecfg_full = self._dashboard_synced_env_cfg(c, raw_train)
+                    dyc = raw_train.get("data") or {}
+                    dr = str(dyc.get("datadir") or "").strip()
+                    if dr:
+                        ecfg_full.data_datadir = str((self._repo_root() / dr).resolve())
+                    exn = str(dyc.get("exchange") or "").strip().lower()
+                    if exn:
+                        ecfg_full.data_exchange = exn
+                    stake = str(self.config.get("stake_currency") or "USDT")
+                    eq = float(c.get("initial_equity", ecfg_full.initial_equity))
+                    if self.wallets is not None:
+                        try:
+                            eq = float(self.wallets.get_total(stake))
+                        except Exception:
+                            pass
+                    init_eq = float(c.get("initial_equity", ecfg_full.initial_equity))
+                    try:
+                        from freqtrade.persistence import Trade
+
+                        opens = list(Trade.get_trades_proxy(is_open=True))
+                    except Exception:
+                        opens = []
+                    obs_v = build_train_aligned_obs_vector(
+                        df_rl,
+                        ecfg_full,
+                        train_pairs=train_pairs,
+                        trade_pair=pair,
+                        window=window,
+                        equity=eq,
+                        initial_equity=init_eq,
+                        open_trades=opens,
+                    )
+                    exp = int(self._rl_model.observation_space.shape[0])
+                    obs_layer["train_aligned_obs"] = {
+                        "built": obs_v is not None,
+                        "length": int(obs_v.shape[0]) if obs_v is not None else None,
+                        "expected_model": exp,
+                        "match": bool(obs_v is not None and obs_v.shape[0] == exp),
+                    }
+                    if obs_v is not None and obs_v.shape[0] == exp:
+                        self._rl_obs_by_pair[pair] = obs_v
+                    elif obs_v is not None:
+                        self._rl_obs_by_pair.pop(pair, None)
+                        self._dash.log(
+                            f"RL 观测长度 {obs_v.shape[0]} 与模型期望 {exp} 不一致，"
+                            "请核对 train.config.yaml / 控制台与 checkpoint。"
+                        )
             if cur_ts is not None:
                 self._last_observation_ts = cur_ts
 
@@ -470,9 +584,18 @@ class RlSarStrategy(IStrategy):
                 "detail": env_note + " 未加载模型或路径无效；请填写 rl_model_path。",
             }
         else:
+            _ov = self._rl_obs_by_pair.get(pair)
+            obs_ready = _ov is not None and self._rl_model is not None and int(
+                _ov.shape[0]
+            ) == int(self._rl_model.observation_space.shape[0])
             last_action = {
-                "label": "模型已加载",
-                "detail": env_note + " 待 M5/M7 与训练观测对齐后再输出离散动作。",
+                "label": "就绪" if obs_ready else "观测未对齐",
+                "detail": env_note
+                + (
+                    " 已与训练环境观测对齐，本周期由 populate_entry/exit 写入 PPO predict 信号。"
+                    if obs_ready
+                    else " 观测向量未生成或维度与模型不一致，无法 predict；请检查 train.config 与模型。"
+                ),
             }
 
         if pre_obs_layer is not None:
@@ -508,14 +631,77 @@ class RlSarStrategy(IStrategy):
         return df_rl
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        dataframe["enter_long"] = 0
-        dataframe["enter_short"] = 0
-        if not self._dash.agent_enabled():
+        dataframe.loc[:, "enter_long"] = 0
+        dataframe.loc[:, "enter_short"] = 0
+        self._rl_pending_exit_long = False
+        self._rl_pending_exit_short = False
+        if not self._dash.agent_enabled() or self._rl_model is None:
             return dataframe
-        # TODO: 与 Gym 观测一致后，在此写入模型推理结果
+        if not self._bootstrap_observation_done:
+            return dataframe
+        pair = str(metadata.get("pair") or "")
+        obs_vec = self._rl_obs_by_pair.get(pair)
+        if (
+            obs_vec is None
+            or int(obs_vec.shape[0]) != int(self._rl_model.observation_space.shape[0])
+        ):
+            return dataframe
+        raw_train = load_train_yaml_raw(self.config, self._repo_root())
+        train_pairs = list((raw_train.get("data") or {}).get("pairs") or [])
+        c = self._dash.read_control()
+        ecfg = self._dashboard_synced_env_cfg(c, raw_train)
+        action, _states = self._rl_model.predict(obs_vec, deterministic=True)
+        try:
+            from freqtrade.persistence import Trade
+
+            open_trades = list(Trade.get_trades_proxy(is_open=True, pair=pair))
+        except Exception:
+            open_trades = []
+        has_long = any(not t.is_short for t in open_trades)
+        has_short = any(t.is_short for t in open_trades)
+        ak = str(ecfg.action_kind or "discrete").strip().lower()
+        if ak == "continuous_bracket":
+            el, es, xl, xs = map_continuous_bracket_to_signals(
+                action,
+                cfg=ecfg,
+                train_pairs=train_pairs,
+                trade_pair=pair,
+                has_open_long=has_long,
+                has_open_short=has_short,
+            )
+        else:
+            el, es, xl, xs = map_discrete_action_to_signals(
+                np.asarray(action, dtype=np.int64),
+                cfg=ecfg,
+                train_pairs=train_pairs,
+                trade_pair=pair,
+                has_open_long=has_long,
+                has_open_short=has_short,
+            )
+        self._rl_pending_exit_long = bool(xl)
+        self._rl_pending_exit_short = bool(xs)
+        if len(dataframe) > 0:
+            iloc = dataframe.index[-1]
+            if el:
+                dataframe.loc[iloc, "enter_long"] = 1
+            if es:
+                dataframe.loc[iloc, "enter_short"] = 1
         return dataframe
 
     def populate_exit_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        dataframe["exit_long"] = 0
-        dataframe["exit_short"] = 0
+        dataframe.loc[:, "exit_long"] = 0
+        dataframe.loc[:, "exit_short"] = 0
+        if not self._dash.agent_enabled():
+            self._rl_pending_exit_long = False
+            self._rl_pending_exit_short = False
+            return dataframe
+        if len(dataframe) == 0:
+            return dataframe
+        iloc = dataframe.index[-1]
+        if self._rl_pending_exit_long:
+            dataframe.loc[iloc, "exit_long"] = 1
+        if self._rl_pending_exit_short:
+            dataframe.loc[iloc, "exit_short"] = 1
+        self._rl_pending_exit_long = False
+        self._rl_pending_exit_short = False
         return dataframe

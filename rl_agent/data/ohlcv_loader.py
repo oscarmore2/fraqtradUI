@@ -26,8 +26,8 @@ def load_futures_feather(path: Path) -> pd.DataFrame:
     if "buy_volume" in df.columns:
         take.append("buy_volume")
     df = df[take].copy()
-    if not pd.api.types.is_datetime64_any_dtype(df["date"]):
-        df["date"] = pd.to_datetime(df["date"], utc=True)
+    # 一律 UTC，避免与 observation_step 加密后的行（UTC）在 merge_asof 等处 dtype 不一致
+    df["date"] = pd.to_datetime(df["date"], utc=True)
     for c in ("open", "high", "low", "close", "volume"):
         df[c] = df[c].astype("float64")
     df = df.sort_values("date").reset_index(drop=True)

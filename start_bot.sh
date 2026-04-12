@@ -21,6 +21,7 @@ echo "  目录: ${ROOT}"
 echo "  Conda 环境: ${ENV_NAME}"
 echo "  配置文件: ${CONFIG}"
 echo "  （首次运行 conda 可能需几秒；机器人启动后会持续输出日志，按 Ctrl+C 停止）"
+echo "  PYTHONPATH: ${ROOT}（使用 RlSarStrategy / rl_agent 时需要）"
 echo ""
 
 if ! load_conda_if_needed; then
@@ -33,6 +34,7 @@ if ! command -v conda >/dev/null 2>&1; then
   exit 1
 fi
 
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 if conda run --help 2>/dev/null | grep -q no-capture-output; then
   exec conda run --no-capture-output -n "${ENV_NAME}" freqtrade trade -c "${CONFIG}"
 else

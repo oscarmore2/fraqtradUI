@@ -55,6 +55,23 @@ class LossHistoryJsonCallback(BaseCallback):
             fv = _as_float(v)
             if fv is not None:
                 train_kv[k] = fv
+        # SB3 的 train/loss 仅为「最后一个 minibatch」的标量，常与 policy/value/entropy 的 batch 均值不同列；
+        # 且 ent_coef=0 时总损失不含熵项，而 train/entropy_loss 仍会单独记录。此处用与 PPO.train 相同公式重算近似总损失，便于仪表盘解读。
+        pg = train_kv.get("train/policy_gradient_loss")
+        vl = train_kv.get("train/value_loss")
+        el = train_kv.get("train/entropy_loss")
+        model = self.model
+        if (
+            pg is not None
+            and vl is not None
+            and el is not None
+            and model is not None
+            and hasattr(model, "vf_coef")
+            and hasattr(model, "ent_coef")
+        ):
+            vf_c = float(getattr(model, "vf_coef", 0.5))
+            ent_c = float(getattr(model, "ent_coef", 0.0))
+            train_kv["train/loss_total_approx"] = pg + ent_c * el + vf_c * vl
         if not train_kv:
             return
         row: dict[str, Any] = {

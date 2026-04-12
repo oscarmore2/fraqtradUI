@@ -3,10 +3,10 @@
   "rl_model_path": "rl_agent/training/checkpoints/ppo_futures_final.zip",
   "max_candles_publish": 500,
   "max_log_lines": 2000,
-  "decision_timeframe": "5m",
-  "step_timeframe": "5m",
+  "decision_timeframe": "10s",
+  "step_timeframe": "10s",
   "candle_timeframe": "5m",
-  "initial_equity": 10000,
+  "initial_equity": 10000.0,
   "episode_mode": "loop",
   "reward_decay_rho": 0.95,
   "selected_pairs": [

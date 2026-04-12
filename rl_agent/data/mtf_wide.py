@@ -52,10 +52,14 @@ def add_mtf_features_to_wide(
             htf["rsi_14"] = rsi_fn(htf["close"].astype(float), 14)
             c = htf["close"].astype(float)
             htf["logret_1"] = np.log(c / c.shift(1).replace(0, np.nan) + 1e-12)
-            base = pd.DataFrame({"date": pd.to_datetime(dates)})
+            right = htf[["date", "rsi_14", "logret_1"]].copy()
+            right["date"] = pd.to_datetime(right["date"], utc=True)
+            base = pd.DataFrame({"date": pd.to_datetime(dates, utc=True)})
+            base = base.sort_values("date", kind="mergesort")
+            right = right.sort_values("date", kind="mergesort")
             merged = pd.merge_asof(
                 base,
-                htf[["date", "rsi_14", "logret_1"]],
+                right,
                 on="date",
                 direction="backward",
             )

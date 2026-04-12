@@ -89,7 +89,7 @@ env:
 
 training:
   algorithm: PPO
-  # 训练轮数：每轮重新创建 PPO（与 VecNormalize），仅 epoch 0 使用 resume_path；适合同一批 K 线反复多遍、减轻 MLP 单次过数据的局限
+  # 训练轮数：每轮 env seed = seed+epoch；epoch 1+ 自动从上一轮 ppo_futures_ep{N-1}_final.zip（及 vec_normalize_ep{N-1}.pkl）接续；epoch 0 若设 resume_path 则优先从该文件加载
   epochs: 1
   # 每轮采样步数；不填则每轮使用 total_timesteps
   timesteps_per_epoch: null
@@ -107,6 +107,12 @@ training:
   loss_log_path: user_data/rl_dashboard/train_losses.json
   loss_log_append: false
   loss_log_max_points: 12000
+  # 训练过程模拟账户：每轮 rollout 末写入 JSON + TensorBoard（train/account_equity、train/account_pnl 等）
+  account_stats_log: true
+  account_stats_log_path: user_data/rl_dashboard/train_account_stats.json
+  account_stats_log_append: false
+  account_stats_max_points: 4000
+  account_stats_every_rollouts: 1
   # --- 续训微调（方案 C）：完成预训练后，将 resume_path 指向 ppo_futures_final.zip（或某 epoch 的 *_final.zip）
   # 并建议使用 rl_agent/training/config.finetune.example.yaml；train_ppo 会在加载 checkpoint 时 learn(reset_num_timesteps=false)。
   # continue_learning: 仅文档提示；续训行为由 resume_path 是否存在决定。未设 resume 时若误开 continue_learning 会警告。

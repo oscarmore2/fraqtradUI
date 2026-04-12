@@ -1,17 +1,17 @@
 data:
   datadir: user_data/data
   exchange: OKX
-  decision_timeframe: 5m
+  decision_timeframe: 10s
   candle_timeframe: 5m
   observation_step: null
   use_synthetic: false
   synthetic_bars: 1000
-  timeframe: 5m
+  timeframe: 10s
   pairs:
   - BTC/USDT:USDT
 env:
   window: 256
-  initial_equity: 10000
+  initial_equity: 10000.0
   stake_fraction: 0.1
   leverage_min: 1
   leverage_max: 10
@@ -27,14 +27,14 @@ env:
   reward_norm_ema_alpha: 0
   reward_norm_eps: 0
   reward_norm_reset_each_episode: false
-  reward_drawdown_penalty_coef: 0
-  reward_position_carry_bps: 0
-  reward_win_time_efficiency_coef: 0
+  reward_drawdown_penalty_coef: 0.001
+  reward_position_carry_bps: 0.01
+  reward_win_time_efficiency_coef: 1.01
   reward_loss_fast_penalty_coef: 0
   reward_risk_mode: pnl_minus_drawdown
   risk_lambda_dd: 1
   risk_lambda_bear_multiplier: 1.5
-  bear_regime_lookback: 20
+  bear_regime_lookback: 30
   bear_regime_log_return_threshold: 0
   regime_reference_pair_index: 0
   sortino_window: 20
@@ -66,15 +66,21 @@ training:
   epochs: 3
   timesteps_per_epoch: null
   total_timesteps: 50000
-  learning_rate: 0.0003
+  learning_rate: 0.00025
   n_steps: 2048
-  batch_size: 64
+  batch_size: 128
   seed: 42
   checkpoint_dir: rl_agent/training/checkpoints
   save_freq: 10000
   vec_normalize: false
-  vec_normalize_clip_reward: 0
+  vec_normalize_clip_reward: 5
   loss_log_path: null
   loss_log_append: false
   loss_log_max_points: null
-  resume_path: null
+  resume_path: rl_agent/training/checkpoints/ppo_futures_final.zip
+  continue_learning: true
+  account_stats_log: true
+  account_stats_log_path: null
+  account_stats_log_append: false
+  account_stats_max_points: null
+  account_stats_every_rollouts: null

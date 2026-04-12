@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# 统一启动：RL 控制台（后台）+ Freqtrade trade（前台，结束后会关掉控制台）
+# 统一启动「三件套」：
+#   1) RL 网页控制台（后台，默认 http://127.0.0.1:8765/）— 改 control.json、编辑 train YAML、网页触发 train_ppo
+#   2) Freqtrade trade（前台）— 模拟/实盘撮合；已 export PYTHONPATH=仓库根，RlSarStrategy 可 import rl_agent
+#   3) 训练由网页发起，与 1) 共用同一 conda 环境与 user_data
 # 用法: ./start_rl_stack.sh  或  bash start_rl_stack.sh
 # 环境变量（可选）:
 #   VN_FREQ_CONDA_ENV     默认 vn_freq
@@ -90,8 +93,10 @@ fi
 echo "VN-Freq: 启动 Freqtrade（配置: ${CONFIG}，API 端口: ${FT_API_PORT}）"
 echo "  仓库: ${ROOT}"
 echo "  环境: ${ENV_NAME}"
+echo "  PYTHONPATH: ${ROOT}（供 RlSarStrategy 加载 rl_agent）"
 echo "  按 Ctrl+C 将结束交易进程${DASH_PID:+ 并关闭 RL 控制台}"
 echo ""
 
 trap cleanup EXIT
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 "${CRUN[@]}" freqtrade trade -c "${CONFIG}"

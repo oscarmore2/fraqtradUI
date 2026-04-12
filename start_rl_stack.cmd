@@ -41,6 +41,7 @@ timeout /t 2 /nobreak >nul
 
 :bot_only
 echo VN-Freq: 启动 Freqtrade  配置: %CONFIG%
+set "PYTHONPATH=%CD%"
 conda run -n "%ENV_NAME%" freqtrade trade -c "%CONFIG%"
 set "EC=%ERRORLEVEL%"
 echo.

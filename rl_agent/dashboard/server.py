@@ -14,6 +14,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from rl_agent.data.paths import futures_ohlcv_path
+from rl_agent.data.timeframe_minutes import native_ohlcv_timeframe_for_feather
+
 logger = logging.getLogger(__name__)
 
 
@@ -72,6 +75,7 @@ def build_app(user_data_dir: Path) -> FastAPI:
     }
     train_log_path = user_data_dir / "rl_dashboard" / "train.log"
     train_losses_path = user_data_dir / "rl_dashboard" / "train_losses.json"
+    train_account_stats_path = user_data_dir / "rl_dashboard" / "train_account_stats.json"
     path_history_path = user_data_dir / "rl_dashboard" / "path_history.json"
 
     def _utc_now_iso() -> str:
@@ -239,6 +243,16 @@ def build_app(user_data_dir: Path) -> FastAPI:
         decision_tf = str(c.get("decision_timeframe") or "").strip() or "1m"
         from rl_agent.data.timeframe_minutes import timeframe_to_minutes as _tfm
 
+        ctrl_decision_raw = decision_tf
+        native_dec, submin = native_ohlcv_timeframe_for_feather(ctrl_decision_raw)
+        if submin:
+            data["observation_step"] = ctrl_decision_raw
+            decision_tf = native_dec
+            notes.append(
+                f"控制台 decision 为秒级（{ctrl_decision_raw}），已映射为 "
+                f"data.decision_timeframe={decision_tf} + data.observation_step={ctrl_decision_raw} "
+                "（交易所无秒级 K 线；训练用 1m feather + 内存步长对齐实盘节拍）。"
+            )
         dmin = _tfm(decision_tf)
         cmin = _tfm(chosen_candle)
         if dmin > cmin:
@@ -325,9 +339,6 @@ def build_app(user_data_dir: Path) -> FastAPI:
         )
         return out_path, notes
 
-    def _pair_to_filename(pair: str) -> str:
-        return str(pair).strip().replace("/", "_").replace(":", "_")
-
     def _missing_data_files_from_config(effective_cfg: Path) -> tuple[list[str], dict]:
         raw = yaml.safe_load(effective_cfg.read_text(encoding="utf-8")) or {}
         if not isinstance(raw, dict):
@@ -337,7 +348,8 @@ def build_app(user_data_dir: Path) -> FastAPI:
         if use_synth:
             return [], {"use_synthetic": True}
         datadir = project_root / str(data.get("datadir", "user_data/data"))
-        exchange = str(data.get("exchange", "binance")).strip() or "binance"
+        # 与 Freqtrade create_datadir 一致：交易所子目录名为小写（如 okx、binance）
+        exchange = str(data.get("exchange", "binance")).strip().lower() or "binance"
         decision_tf = str(
             data.get("decision_timeframe") or data.get("timeframe") or "5m"
         ).strip() or "5m"
@@ -346,18 +358,18 @@ def build_app(user_data_dir: Path) -> FastAPI:
         ).strip() or "5m"
         from rl_agent.data.timeframe_minutes import timeframe_to_minutes as _tfm
 
-        _dmin, _cmin = _tfm(decision_tf), _tfm(candle_tf)
-        if candle_tf != decision_tf and _dmin < _cmin:
-            timeframes = [decision_tf]
+        decision_native, _ = native_ohlcv_timeframe_for_feather(decision_tf)
+        _dmin, _cmin = _tfm(decision_native), _tfm(candle_tf)
+        if candle_tf != decision_native and _dmin < _cmin:
+            timeframes = [decision_native]
         else:
-            timeframes = sorted({decision_tf, candle_tf})
+            timeframes = sorted({decision_native, candle_tf})
         pairs = data.get("pairs") if isinstance(data.get("pairs"), list) else []
         miss: list[str] = []
         for p in [str(x).strip() for x in pairs if str(x).strip()]:
             lacking = False
             for tf in timeframes:
-                fname = f"{_pair_to_filename(p)}-{tf}-futures.feather"
-                path = datadir / exchange / "futures" / fname
+                path = futures_ohlcv_path(datadir, exchange, p, tf)
                 if not path.is_file():
                     lacking = True
                     break
@@ -367,7 +379,7 @@ def build_app(user_data_dir: Path) -> FastAPI:
             "use_synthetic": False,
             "datadir": str(datadir),
             "exchange": exchange,
-            "timeframe": decision_tf,
+            "timeframe": decision_native,
             "timeframes": timeframes,
             "pairs": [str(x).strip() for x in pairs if str(x).strip()],
         }
@@ -388,19 +400,24 @@ def build_app(user_data_dir: Path) -> FastAPI:
             tf_args = [str(x).strip() for x in tfs if str(x).strip()]
         else:
             tf_args = [str(data_info.get("timeframe") or "5m")]
+        ex = str(data_info.get("exchange") or "binance").strip().lower() or "binance"
         cmd = [
             "freqtrade",
             "download-data",
             "--config",
             str(cfg_file),
+            "--exchange",
+            ex,
             "--timeframes",
             *tf_args,
             "--pairs",
             *missing_pairs,
             "--trading-mode",
             "futures",
+            "--data-format-ohlcv",
+            "feather",
         ]
-        logf.write(f"auto_download=true missing_pairs={','.join(missing_pairs)}\n")
+        logf.write(f"auto_download=true exchange={ex} missing_pairs={','.join(missing_pairs)}\n")
         logf.write("auto_download_cmd=" + " ".join(cmd) + "\n")
         logf.flush()
         res = subprocess.run(
@@ -485,6 +502,61 @@ def build_app(user_data_dir: Path) -> FastAPI:
             "log_path": str(train_log_path),
         }
 
+    ft_config_path = (user_data_dir / "config.json").resolve()
+
+    def _freqtrade_execution_summary() -> dict[str, object]:
+        """
+        从 Freqtrade 配置文件读取 dry_run 等，供网页说明：
+        dry_run=true 时官方不要求填写 exchange API 密钥即可模拟撮合。
+        """
+        out: dict[str, object] = {
+            "config_path": str(ft_config_path),
+            "config_exists": ft_config_path.is_file(),
+            "dry_run": True,
+            "exchange_name": "",
+            "api_key_configured": False,
+            "simulated_orders_without_api_keys": True,
+            "hint_zh": "",
+        }
+        if not ft_config_path.is_file():
+            out["hint_zh"] = (
+                "未找到 user_data/config.json，无法判断 dry-run。"
+                "请使用与 Freqtrade 相同的 --user-data 目录启动本控制台。"
+            )
+            out["simulated_orders_without_api_keys"] = False
+            return out
+        try:
+            raw = json.loads(ft_config_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError) as e:
+            out["hint_zh"] = f"无法解析 config.json：{e}"
+            out["simulated_orders_without_api_keys"] = False
+            return out
+        if not isinstance(raw, dict):
+            out["hint_zh"] = "config.json 格式异常。"
+            return out
+        dry = bool(raw.get("dry_run", True))
+        ex = raw.get("exchange")
+        ex = ex if isinstance(ex, dict) else {}
+        key = str(ex.get("key") or "").strip()
+        secret = str(ex.get("secret") or "").strip()
+        out["dry_run"] = dry
+        out["exchange_name"] = str(ex.get("name") or "").strip()
+        out["api_key_configured"] = bool(key and secret)
+        if dry:
+            out["simulated_orders_without_api_keys"] = True
+            out["hint_zh"] = (
+                "当前 Freqtrade 为模拟盘（dry_run=true）：RL 开启后仅驱动"
+                "模拟撮合与 dry_run_wallet，无需填写交易所 API key/secret。"
+                "（仍需网络拉取公开 K 线；交易所名称仅用于 CCXT 行情与规则。）"
+            )
+        else:
+            out["simulated_orders_without_api_keys"] = False
+            out["hint_zh"] = (
+                "当前为实盘（dry_run=false）：必须在 config.json 的 exchange 中填写"
+                "有效 API 密钥，否则无法真实下单。"
+            )
+        return out
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -530,6 +602,7 @@ def build_app(user_data_dir: Path) -> FastAPI:
                     "logs": [],
                     "model_loaded": False,
                     "model_path": (control.get("rl_model_path") or ""),
+                    "freqtrade_execution": _freqtrade_execution_summary(),
                 }
             )
         # 以 control.json 为准覆盖开关：中止/启动立即反映在页面，不必等下一根 K
@@ -574,6 +647,7 @@ def build_app(user_data_dir: Path) -> FastAPI:
                         f"请确认 freqtrade 与本页使用同一 --user-data。"
                     ),
                 }
+        out["freqtrade_execution"] = _freqtrade_execution_summary()
         return JSONResponse(out)
 
     @app.get("/api/pairs")
@@ -646,6 +720,28 @@ def build_app(user_data_dir: Path) -> FastAPI:
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     key_set.add(str(k))
         data["metric_keys"] = sorted(key_set)
+        return JSONResponse(data)
+
+    @app.get("/api/train/account-stats")
+    def api_train_account_stats() -> JSONResponse:
+        data: dict[str, object] = {
+            "path": str(train_account_stats_path),
+            "schema_version": 1,
+            "updated_at": None,
+            "points": [],
+        }
+        if train_account_stats_path.is_file():
+            try:
+                raw = json.loads(train_account_stats_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                raw = None
+            if isinstance(raw, dict):
+                data["schema_version"] = int(raw.get("schema_version") or 1)
+                if raw.get("updated_at") is not None:
+                    data["updated_at"] = raw.get("updated_at")
+                pts = raw.get("points")
+                if isinstance(pts, list):
+                    data["points"] = pts
         return JSONResponse(data)
 
     @app.post("/api/train/start")

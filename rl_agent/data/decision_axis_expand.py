@@ -66,4 +66,6 @@ def expand_observation_axis(
             rows.append(row)
 
     out = pd.DataFrame(rows).reset_index(drop=True)
-    return out.sort_values("date").reset_index(drop=True), pairs
+    out = out.sort_values("date").reset_index(drop=True)
+    out["date"] = pd.to_datetime(out["date"], utc=True)
+    return out, pairs

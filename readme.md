@@ -92,6 +92,7 @@ pip install -e "./freqtrade-2026.2[plot]"
 - **切换环境**：在终端执行 `conda activate vn_freq`；退出当前环境可用 `conda deactivate`。
 - 安装 RL 额外依赖（仍在已激活的 `vn_freq` 内）：`pip install -r rl_agent/requirements-rl.txt`（该文件**未**并入根目录 `requirements.txt`，以避免与 Starlette 钉选冲突）。
 - 训练与观测说明见 [`rl_agent/README.md`](rl_agent/README.md)；设计见 [`docs/RL_AGENT_MODULE_PLAN.md`](docs/RL_AGENT_MODULE_PLAN.md)。
+- **Freqtrade + RL 网页控制台 + 网页训练**一条命令：在仓库根执行 `./start_rl_stack.sh`（后台守护用 `./start_rl_daemon.sh`）。控制台默认 `http://127.0.0.1:8765/`（可改 `VN_FREQ_DASH_PORT`）；网页可改 `control.json`、编辑训练 YAML、触发训练；同一脚本会启动 `freqtrade trade` 并为其设置 `PYTHONPATH`，以便 `RlSarStrategy` 加载 `rl_agent`。
 - 若使用 [`setup_env.sh`](setup_env.sh)、[`setup_debian.sh`](setup_debian.sh) 或 Windows 的 [`setup_env.cmd`](setup_env.cmd)，可设置 `VN_FREQ_INSTALL_RL=1` 在安装主依赖后自动安装 `rl_agent/requirements-rl.txt`（环境变量说明见 **0. 一键配置环境** 中的表格）。未设置该变量时，可在 **Anaconda Prompt** 中 `conda activate vn_freq` 后手动执行 `pip install -r rl_agent/requirements-rl.txt`。
 
 ### 2. 初始化用户数据目录（手动）
@@ -184,8 +185,10 @@ chmod +x start_bot.sh    # 仅首次
 | `requirements.txt` | 通过 `-e` 安装本地 Freqtrade |
 | `setup_env.sh` / `setup_env.cmd` | 一键创建 Conda 环境、安装依赖、初始化 `user_data`、同步 FreqUI |
 | `setup_debian.sh` | Debian/Ubuntu 一键安装（含 apt + Miniconda 自动安装） |
-| `start_bot.sh` / `start_bot.cmd` | 一键启动 `freqtrade trade`（默认读取 `user_data/config.json`） |
-| `start_bot_debian.sh` | Debian/Ubuntu 一键启动（无需手动 activate） |
+| `start_bot.sh` / `start_bot.cmd` | 一键启动 `freqtrade trade`（默认读取 `user_data/config.json`）；已设置 `PYTHONPATH` 为仓库根，便于 `RlSarStrategy` 加载 `rl_agent` |
+| `start_bot_debian.sh` | Debian/Ubuntu 一键启动（同上含 `PYTHONPATH`） |
+| `start_rl_stack.sh` / `start_rl.sh` | **推荐（RL 全流程）**：同一终端先后台起 RL 网页控制台（默认 `http://127.0.0.1:8765/`），再前台起 `freqtrade trade`；网页内可点「开始训练」；脚本为 Freqtrade 进程设置 `PYTHONPATH` |
+| `start_rl_daemon.sh` | 将上述栈以后台方式启动（日志 `.runtime/dual_stack.log`，停止见 `stop_rl_daemon.sh`） |
 | `scripts/load_conda.sh` | 供脚本 `source`：在未把 `conda` 加入 PATH 时尝试加载常见 `conda.sh` |
 
 ---

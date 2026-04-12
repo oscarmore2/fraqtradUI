@@ -3,8 +3,8 @@ inference_model_paths:
 - rl_agent/training/checkpoints/model.zip
 - bash start_rl_dual_daemon.sh
 train_config_paths:
-- /Users/oscar/Develop/VN-Freq/user_data/rl_dashboard/train.config.yaml
 - user_data/rl_dashboard/train.config.yaml
+- /Users/oscar/Develop/VN-Freq/user_data/rl_dashboard/train.config.yaml
 - /Users/oscar/Develop/VN-Freq/rl_agent/training/config.example.yaml
 train_checkpoint_dirs:
 - rl_agent/training/checkpoints

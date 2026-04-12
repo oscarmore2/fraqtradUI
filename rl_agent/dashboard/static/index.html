@@ -249,6 +249,10 @@
     #chart-wrap { position: relative; }
     #atr-wrap { height: 100px; margin-top: 4px; position: relative; display: none; }
     #atrChart { width: 100%; height: 100%; }
+    .ft-exec-banner { display: none; padding: 0.55rem 1rem; font-size: 0.88rem; line-height: 1.45; border-bottom: 1px solid #334155; background: #0f172a; color: #e2e8f0; }
+    .ft-exec-banner.dry { border-left: 4px solid #22c55e; }
+    .ft-exec-banner.live { border-left: 4px solid #f97316; }
+    .dry-run-hint { margin: 0 0 0.75rem; padding: 0.55rem 0.65rem; line-height: 1.5; border-radius: 6px; background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148, 163, 184, 0.25); font-size: 0.82rem; }
   </style>
 </head>
 <body>
@@ -262,9 +266,15 @@
       <span class="sub" id="updated"></span>
     </div>
   </header>
+  <div id="ftExecBanner" class="ft-exec-banner" role="status" aria-live="polite"></div>
   <main>
     <div class="grid">
       <aside class="panel">
+        <p class="dry-run-hint sub">
+          <strong>模拟盘（推荐）</strong>：保持 <code>user_data/config.json</code> 中 <code>"dry_run": true</code>，<code>exchange.key</code> / <code>secret</code> 留空即可。
+          在网页「启动 RL」并运行 <code>freqtrade trade</code>（见 <code>start_rl_stack.sh</code>）后，RL 的 <code>predict</code> 仅驱动 Freqtrade <strong>模拟撮合</strong>，<strong>不需要</strong>填写任何交易所 API 密钥。
+          下方状态条会随 config 显示当前是否为 dry-run；实盘需自行将 <code>dry_run</code> 设为 <code>false</code> 并配置密钥。
+        </p>
         <div class="panel-block">
         <h2>初始参数</h2>
         <label for="modelPath" title="PPO 模型 .zip 路径；实盘推理与「刷新模型列表」候选来源。">模型路径（PPO checkpoint）</label>
@@ -281,8 +291,8 @@
         <input type="text" id="rlFinetuneLogPath" placeholder="user_data/rl_dashboard/rl_finetune_log.jsonl" autocomplete="off" title="每次有效观测节拍追加一行 JSON，不含完整 obs；用于审计或后续离线微调" />
         <hr class="sep" />
         <p class="sub" style="margin:0 0 0.5rem">决策与特征 K 线分离：<strong>特征周期（candle_timeframe）</strong>可在下方下拉选择（如 15m、1h）；须<strong>粗于或等于</strong>决策间隔。每品种可在表格中单独覆盖。策略与 freqtrade <code>config.timeframe</code> 应与<strong>决策间隔</strong>一致。</p>
-        <label for="decisionTf" title="策略决策节拍；须不长于下方特征周期；与 Freqtrade config.timeframe 一致。">决策间隔（decision_timeframe）</label>
-        <select id="decisionTf" class="global-tf" title="策略决策节拍；须不长于下方特征周期；与 Freqtrade config.timeframe 一致。"></select>
+        <label for="decisionTf" title="策略决策节拍；须不长于下方特征周期。选 10s/30s 时：Freqtrade 主 timeframe 须更粗（如 1m），且 config.json 设 process_only_new_candles:false。">决策间隔（decision_timeframe）</label>
+        <select id="decisionTf" class="global-tf" title="选 10s/30s 时：主 timeframe≥1m 且 process_only_new_candles:false。训练数据仍用分钟级 feather。"></select>
         <label for="candleTf" title="图表与观测主周期；应粗于或等于决策间隔；可被每品种在表格中单独覆盖。">特征 K 线周期（candle_timeframe，全局默认）</label>
         <select id="candleTf" class="global-tf" title="图表与观测主周期；应粗于或等于决策间隔；可被每品种在表格中单独覆盖。"></select>
         <label for="observationWindow" title="RlSarStrategy 观测矩阵行数；须与训练 YAML env.window 一致。">观测窗口（根 K 线，与训练 env.window 同步）</label>
@@ -388,9 +398,15 @@
           <div id="trainLogs"></div>
           <div id="trainLossPanel" style="display:none;margin-top:0.75rem">
             <h3 class="sub" style="margin:0 0 0.35rem;font-size:0.82rem">PPO 训练损失（SB3 各 train/* 指标，横轴 timestep）</h3>
-            <p class="sub" style="margin:0 0 0.4rem;font-size:0.66rem;color:var(--muted)">上图：loss、policy_gradient_loss、value_loss、entropy_loss；下图：approx_kl、clip_fraction、explained_variance 等。与「开始训练」同步写入，约每 3 秒刷新。</p>
+            <p class="sub" style="margin:0 0 0.4rem;font-size:0.66rem;color:var(--muted)">上图：loss_total_approx（与 SB3 公式一致的总损失近似）、policy/value/entropy 分项；原 train/loss 为末个 minibatch 标量已省略。学习率不绘入（3e-4 与 loss 同轴会看似为 0）。下图：approx_kl、clip_fraction、explained_variance 等。约每 3 秒刷新。</p>
             <div id="trainLossBoxMain" class="train-loss-chart-box"><canvas id="trainLossCanvasMain"></canvas></div>
             <div id="trainLossBoxDiag" class="train-loss-chart-box"><canvas id="trainLossCanvasDiag"></canvas></div>
+          </div>
+          <div id="trainAccountPanel" style="display:none;margin-top:0.75rem">
+            <h3 class="sub" style="margin:0 0 0.35rem;font-size:0.82rem">训练模拟账户（每轮 rollout 末快照）</h3>
+            <p class="sub" style="margin:0 0 0.4rem;font-size:0.66rem;color:var(--muted)">权益、相对初始资金的盈亏（pnl）、浮动盈亏合计（unrealized）；持仓明细为 JSON。需在 training 中开启 account_stats_log。</p>
+            <div class="train-loss-chart-box"><canvas id="trainAccountCanvas"></canvas></div>
+            <div id="trainAccountTable" class="sub" style="font-size:0.68rem;max-height:160px;overflow:auto;margin-top:0.35rem;font-family:ui-monospace,monospace"></div>
           </div>
         </div>
         <div class="grid" style="grid-template-columns: 1fr 1fr; margin-bottom:1rem;">
@@ -425,6 +441,8 @@
     let chart = null, series = null, sarLine = null, emaLine = null, atrLine = null;
     let rsiChart = null, rsiLine = null, atrChart = null;
     const TF_OPTS = ["1m","3m","5m","15m","30m","1h","4h","1d"];
+    /** 控制台与训练 YAML 的 decision_timeframe 共用；秒级须本地有同名 feather 或 use_synthetic；常见严肃训练仍用 1m+observation_step */
+    const DECISION_TF_OPTS = ["10s","30s", ...TF_OPTS];
     const ALL_RL_INDICATOR_IDS = [
       "rsi_14", "ema_20", "ema_50", "atr_14", "sar", "macd", "bollinger", "volatility",
       "volume_z", "obv", "stoch", "cci", "williams_r", "mfi", "crypto_extras",
@@ -439,7 +457,7 @@
     const TRAIN_DATA_FIELDS = [
       { key: "datadir", label: "datadir", type: "str", hint: "OHLCV feather 根目录（相对仓库根），与 Freqtrade download-data 输出一致，通常为 user_data/data。" },
       { key: "exchange", label: "exchange", type: "str", hint: "交易所子目录名（如 binance），对应 datadir/{exchange}/futures/ 下的 feather 文件。" },
-      { key: "decision_timeframe", label: "decision_timeframe（数据/feather 粒度，须≤candle）", type: "select", options: TF_OPTS, hint: "本地必须存在该周期的期货 feather；环境步进与细周期成交价的基准；须细于或等于 candle_timeframe。" },
+      { key: "decision_timeframe", label: "decision_timeframe（数据/feather 粒度，须≤candle）", type: "select", options: DECISION_TF_OPTS, hint: "须存在 datadir 下 *-{本字段}-futures.feather（10s/30s 需自备或 use_synthetic）；为步频与实盘 10s 对齐时更常见：decision=1m + observation_step=10s。" },
       { key: "candle_timeframe", label: "candle_timeframe（特征粗 K，任意周期如 15m/1h）", type: "select", options: TF_OPTS, hint: "特征用的更粗 K 线周期；与 decision 不同时，由细周期在内存聚合成「进行中」粗棒，无需单独下载粗周期 feather。" },
       { key: "observation_step", label: "observation_step（可选，更细观察如 10s；内存插行）", type: "str", optional: true, hint: "可选。在相邻原生 K 线之间插入更密的时间行以增高 env 步频；OHLC 前向填充，非真实 tick。留空则一步对应 decision_timeframe。" },
       { key: "use_synthetic", label: "use_synthetic", type: "cb", hint: "无本地 feather 时生成随机合成 K 线，仅用于管线冒烟，不用于严肃训练。" },
@@ -512,6 +530,11 @@
       { key: "loss_log_max_points", label: "loss_log_max_points", type: "int", optional: true, hint: "损失曲线保留的最大点数，防止文件过大。" },
       { key: "resume_path", label: "resume_path", type: "str", optional: true, hint: "预训练得到的 .zip 路径（相对仓库根或绝对路径）；存在时从该 checkpoint 续训，且 learn(reset_num_timesteps=false)。" },
       { key: "continue_learning", label: "continue_learning（续训提示）", type: "cb", hint: "文档性勾选；真正续训由 resume_path 决定。未设 resume 而勾选会打印警告。" },
+      { key: "account_stats_log", label: "account_stats_log（记录模拟账户快照）", type: "cb", hint: "每个 rollout 结束读取环境权益、持仓与盈亏，写入 JSON 并记入 TensorBoard（train/account_*）。" },
+      { key: "account_stats_log_path", label: "account_stats_log_path", type: "str", optional: true, hint: "账户快照 JSON 路径，默认 user_data/rl_dashboard/train_account_stats.json。" },
+      { key: "account_stats_log_append", label: "account_stats_log_append", type: "cb", hint: "true 时不覆盖已有快照文件。" },
+      { key: "account_stats_max_points", label: "account_stats_max_points", type: "int", optional: true, hint: "快照最多保留点数。" },
+      { key: "account_stats_every_rollouts", label: "account_stats_every_rollouts", type: "int", optional: true, hint: "每 N 次 rollout 记一条（1=每条）。" },
     ];
 
     let pairCatalog = [];
@@ -526,6 +549,7 @@
     let lastStateSnapshot = null;
     let chartTrainLossMain = null;
     let chartTrainLossDiag = null;
+    let chartTrainAccount = null;
     const TRAIN_LOSS_SKIP = new Set(["train/n_updates"]);
     const TRAIN_LOSS_DIAG_KEYS = new Set([
       "train/approx_kl", "train/clip_fraction", "train/explained_variance",
@@ -657,6 +681,86 @@
         /* ignore */
       }
     }
+
+    function renderTrainAccountPanel(data) {
+      const panel = document.getElementById("trainAccountPanel");
+      const box = document.getElementById("trainAccountTable");
+      const el = document.getElementById("trainAccountCanvas");
+      if (!panel || !box || !el || typeof Chart === "undefined") return;
+      const pts = Array.isArray(data.points) ? data.points : [];
+      if (!pts.length) {
+        panel.style.display = "none";
+        if (chartTrainAccount) {
+          chartTrainAccount.destroy();
+          chartTrainAccount = null;
+        }
+        box.textContent = "";
+        return;
+      }
+      panel.style.display = "block";
+      const labels = pts.map((p) => String(p.timestep ?? ""));
+      const eq = pts.map((p) => (typeof p.equity === "number" && Number.isFinite(p.equity) ? p.equity : null));
+      const pnl = pts.map((p) => (typeof p.pnl === "number" && Number.isFinite(p.pnl) ? p.pnl : null));
+      const unr = pts.map((p) => (typeof p.unrealized_total === "number" && Number.isFinite(p.unrealized_total) ? p.unrealized_total : null));
+      const ds = [
+        { label: "equity", data: eq, borderColor: "#34d399", backgroundColor: "transparent", tension: 0.15, pointRadius: 0, borderWidth: 1.5, yAxisID: "y" },
+        { label: "pnl", data: pnl, borderColor: "#f472b6", backgroundColor: "transparent", tension: 0.15, pointRadius: 0, borderWidth: 1.5, yAxisID: "y1" },
+        { label: "unrealized", data: unr, borderColor: "#38bdf8", backgroundColor: "transparent", tension: 0.15, pointRadius: 0, borderWidth: 1.2, yAxisID: "y1" },
+      ];
+      const grid = "rgba(148,163,184,0.12)";
+      const tick = "#94a3b8";
+      if (chartTrainAccount) {
+        chartTrainAccount.data.labels = labels;
+        chartTrainAccount.data.datasets = ds;
+        chartTrainAccount.update("none");
+      } else {
+        chartTrainAccount = new Chart(el, {
+          type: "line",
+          data: { labels, datasets: ds },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: false,
+            interaction: { mode: "index", intersect: false },
+            plugins: {
+              legend: { labels: { color: "#cbd5e1", font: { size: 10 }, boxWidth: 10 } },
+            },
+            scales: {
+              x: { ticks: { color: tick, maxTicksLimit: 10, font: { size: 10 } }, grid: { color: grid } },
+              y: {
+                type: "linear",
+                position: "left",
+                ticks: { color: tick, font: { size: 10 } },
+                grid: { color: grid },
+                title: { display: true, text: "权益", color: "#94a3b8", font: { size: 10 } },
+              },
+              y1: {
+                type: "linear",
+                position: "right",
+                ticks: { color: tick, font: { size: 10 } },
+                grid: { drawOnChartArea: false },
+                title: { display: true, text: "pnl / unrealized", color: "#94a3b8", font: { size: 10 } },
+              },
+            },
+          },
+        });
+      }
+      const tail = pts.slice(-8);
+      box.innerHTML = tail.map((p) => {
+        const pos = (p.positions_json && String(p.positions_json).slice(0, 120)) || "{}";
+        return `t=${p.timestep} eq=${Number(p.equity).toFixed(2)} pnl=${Number(p.pnl).toFixed(2)} (${Number(p.pnl_pct).toFixed(3)}%) n_pos=${p.n_open_positions} pos=${pos}${String(p.positions_json).length > 120 ? "…" : ""}`;
+      }).join("<br/>");
+    }
+
+    async function loadTrainAccountStats() {
+      try {
+        const r = await fetch("/api/train/account-stats");
+        if (!r.ok) return;
+        renderTrainAccountPanel(await r.json());
+      } catch (e) {
+        /* ignore */
+      }
+    }
     let pairDropdownCloseTimer = null;
     let chartTimeSyncSubscribed = false;
 
@@ -726,6 +830,10 @@
       return TF_OPTS.map(t => `<option value="${t}">${t}</option>`).join("");
     }
 
+    function buildDecisionTfSelect() {
+      return DECISION_TF_OPTS.map(t => `<option value="${t}">${t}</option>`).join("");
+    }
+
     /** 若 current 不在预设列表中，插入一项以便下拉能显示 YAML/控制里的自定义周期 */
     function ensureOptionInSelect(sel, value) {
       const v = String(value || "").trim();
@@ -740,9 +848,8 @@
     function initGlobalTfSelects() {
       const dec = document.getElementById("decisionTf");
       const can = document.getElementById("candleTf");
-      const html = buildTfSelect();
-      if (dec) dec.innerHTML = html;
-      if (can) can.innerHTML = html;
+      if (dec) dec.innerHTML = buildDecisionTfSelect();
+      if (can) can.innerHTML = buildTfSelect();
     }
 
     function setGlobalTfFromControl(c) {
@@ -1277,6 +1384,8 @@
         pill.textContent = "无数据";
         pill.className = "status-pill status-off";
         updated.textContent = "";
+        const fb0 = document.getElementById("ftExecBanner");
+        if (fb0) { fb0.textContent = ""; fb0.style.display = "none"; }
         return;
       }
       const pending = s.pending_strategy === true;
@@ -1287,6 +1396,20 @@
         updated.textContent = "已读控制台 · 等待策略写回";
       } else {
         updated.textContent = s.updated_at ? "更新 · " + s.updated_at : "";
+      }
+
+      const fex = s.freqtrade_execution || {};
+      const fb = document.getElementById("ftExecBanner");
+      if (fb) {
+        const hz = fex.hint_zh || "";
+        if (hz) {
+          fb.textContent = hz;
+          fb.style.display = "block";
+          fb.className = "ft-exec-banner " + (fex.dry_run !== false ? "dry" : "live");
+        } else {
+          fb.textContent = "";
+          fb.style.display = "none";
+        }
       }
 
       const w = s.wallet || {};
@@ -1451,6 +1574,7 @@
         renderTrainStatus(null);
       }
       await loadTrainLosses();
+      await loadTrainAccountStats();
     }
 
     async function startTrain(trainMode) {
@@ -1482,6 +1606,7 @@
       }
       renderTrainStatus(await r.json());
       await loadTrainLosses();
+      await loadTrainAccountStats();
       await loadPathHistory();
       await loadModels();
     }
@@ -1494,6 +1619,7 @@
       }
       renderTrainStatus(await r.json());
       await loadTrainLosses();
+      await loadTrainAccountStats();
     }
 
     async function clearTrainLogs() {
